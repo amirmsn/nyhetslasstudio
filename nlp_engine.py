@@ -1,3 +1,7 @@
+import re
+import subprocess
+import sys
+import urllib.request
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from urllib.parse import quote
@@ -20,14 +24,36 @@ XML_PATH = Path(__file__).parent / "folkets_sv_en.xml"
 
 @st.cache_resource
 def load_nlp():
-    return spacy.load("sv_core_news_md")
+    try:
+        return spacy.load("sv_core_news_md")
+    except OSError:
+        try:
+            subprocess.run(
+                [sys.executable, "-m", "spacy", "download", "sv_core_news_md"],
+                check=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            return spacy.load("sv_core_news_md")
+        except Exception:
+            # Lightweight fallback if binary model wheel isn't available on host Python version
+            nlp = spacy.blank("sv")
+            if "sentencizer" not in nlp.pipe_names:
+                nlp.add_pipe("sentencizer")
+            return nlp
 
 
 @st.cache_resource
 def load_lexicon_index() -> dict[str, list[str]]:
     """Parses KTH Folkets/Lexin XML into an instant O(1) dictionary lookup index."""
     if not XML_PATH.exists():
-        return {}
+        try:
+            urllib.request.urlretrieve(
+                "https://folkets-lexikon.csc.kth.se/folkets/folkets_sv_en_public.xml",
+                XML_PATH,
+            )
+        except Exception:
+            return {}
 
     index: dict[str, list[str]] = {}
     tree = ET.parse(XML_PATH)
@@ -69,17 +95,36 @@ def load_lexicon_index() -> dict[str, list[str]]:
             entry_text = "\n\n".join(parts)
             index.setdefault(headword, []).append(entry_text)
 
-    if not XML_PATH.exists():
-        try:
-            import urllib.request
-            urllib.request.urlretrieve(
-                "https://folkets-lexikon.csc.kth.se/folkets/folkets_sv_en_public.xml",
-                XML_PATH,
-            )
-        except Exception:
-            return {}
-
     return index
+
+
+def _guess_swedish_lemma(word: str, index: dict[str, list[str]]) -> str:
+    """Dictionary-backed Swedish inflection fallback when full spaCy model isn't loaded."""
+    w = word.lower()
+    if w in index:
+        return w
+
+    # Common Swedish verb, noun, and adjective endings
+    suffix_rules = [
+        ("ade", "a"),
+        ("ar", "a"),
+        ("er", ""),
+        ("er", "a"),
+        ("or", "a"),
+        ("rna", ""),
+        ("na", ""),
+        ("en", ""),
+        ("et", ""),
+        ("n", ""),
+        ("t", ""),
+        ("s", ""),
+    ]
+    for suffix, replacement in suffix_rules:
+        if w.endswith(suffix) and len(w) > len(suffix) + 2:
+            candidate = w[: -len(suffix)] + replacement
+            if candidate in index:
+                return candidate
+    return w
 
 
 def lookup_lexin(surface_form: str, lemma: str) -> tuple[str, str]:
@@ -88,11 +133,12 @@ def lookup_lexin(surface_form: str, lemma: str) -> tuple[str, str]:
 
     if not index:
         return (
-            "Ordboksfilen 'folkets_sv_en.xml' saknas i projektmappen. Kör curl-kommandot i terminalen.",
+            "Ordboksfilen kunde inte hämtas – öppna länken nedan i Lexin.",
             direct_url,
         )
 
-    for candidate in dict.fromkeys([lemma.lower(), surface_form.lower()]):
+    guessed = _guess_swedish_lemma(surface_form, index)
+    for candidate in dict.fromkeys([lemma.lower(), surface_form.lower(), guessed]):
         if candidate in index:
             return index[candidate][0], direct_url
 
@@ -109,8 +155,9 @@ def lookup_selection(selected_text: str, paragraph: str) -> dict:
 
     if len(doc) == 1:
         token = doc[0]
-        lemma = token.lemma_.lower()
-        pos = POS_LABELS_SV.get(token.pos_, token.pos_)
+        raw_lemma = token.lemma_.lower() if token.lemma_ else clean_sel.lower()
+        lemma = raw_lemma or clean_sel.lower()
+        pos = POS_LABELS_SV.get(token.pos_, token.pos_ or "Ord")
     else:
         lemma = clean_sel.lower()
         pos = "Uttryck / Fras"
