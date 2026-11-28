@@ -5,8 +5,10 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from urllib.parse import quote
+import requests
 import spacy
 import streamlit as st
+from bs4 import BeautifulSoup
 
 POS_LABELS_SV = {
     "NOUN": "Substantiv",
@@ -36,7 +38,6 @@ def load_nlp():
             )
             return spacy.load("sv_core_news_md")
         except Exception:
-            # Lightweight fallback if binary model wheel isn't available on host Python version
             nlp = spacy.blank("sv")
             if "sentencizer" not in nlp.pipe_names:
                 nlp.add_pipe("sentencizer")
@@ -98,52 +99,105 @@ def load_lexicon_index() -> dict[str, list[str]]:
     return index
 
 
-def _guess_swedish_lemma(word: str, index: dict[str, list[str]]) -> str:
-    """Dictionary-backed Swedish inflection fallback when full spaCy model isn't loaded."""
+def _candidate_lemmas(word: str) -> list[str]:
+    """Generates candidate Swedish base forms (nouns, verbs, adjectives) in priority order."""
     w = word.lower()
-    if w in index:
-        return w
+    candidates = [w]
 
-    # Common Swedish verb, noun, and adjective endings
     suffix_rules = [
-        ("ade", "a"),
-        ("ar", "a"),
-        ("er", ""),
-        ("er", "a"),
-        ("or", "a"),
-        ("rna", ""),
-        ("na", ""),
+        # Definite plurals
+        ("arna", ""),
+        ("erna", ""),
+        ("orna", "a"),
+        ("ena", ""),
         ("en", ""),
         ("et", ""),
-        ("n", ""),
-        ("t", ""),
+        # Indefinite plurals (e.g., flyktingar -> flykting, flickor -> flicka, länder -> land)
+        ("ar", ""),
+        ("er", ""),
+        ("or", "a"),
+        ("r", ""),
+        # Verbs (present, past, supine, passive)
+        ("ade", "a"),
+        ("ades", "a"),
+        ("ar", "a"),
+        ("er", "a"),
+        ("dde", ""),
+        ("tt", ""),
+        ("de", "a"),
+        ("te", "a"),
+        ("at", "a"),
+        ("it", "a"),
         ("s", ""),
+        # Adjectives / simple definite
+        ("are", ""),
+        ("ast", ""),
+        ("aste", ""),
+        ("a", ""),
+        ("e", ""),
+        ("t", ""),
+        ("n", ""),
     ]
+
     for suffix, replacement in suffix_rules:
-        if w.endswith(suffix) and len(w) > len(suffix) + 2:
-            candidate = w[: -len(suffix)] + replacement
-            if candidate in index:
-                return candidate
-    return w
+        if w.endswith(suffix) and len(w) > len(suffix) + 1:
+            cand = w[: -len(suffix)] + replacement
+            if cand not in candidates:
+                candidates.append(cand)
+
+    return candidates
 
 
-def lookup_lexin(surface_form: str, lemma: str) -> tuple[str, str]:
-    direct_url = f"http://lexin2.nada.kth.se/lexin/#searchinfo=to,swe_swe,{quote(lemma)};"
+@st.cache_data(ttl=86400, show_spinner=False)
+def _lookup_sv_wiktionary(term: str) -> str:
+    """Fallback lookup from Swedish Wiktionary when a word is absent from Folkets XML."""
+    headers = {"User-Agent": "8SidorLasstudio/1.0 (https://github.com/amirmsn/8sidor_lasstudio)"}
+    url = f"https://sv.wiktionary.org/api/rest_v1/page/definition/{quote(term.lower())}"
+    try:
+        resp = requests.get(url, headers=headers, timeout=5)
+        if resp.status_code != 200:
+            return ""
+        data = resp.json()
+        defs = []
+        for entry in data.get("sv", []):
+            for d in entry.get("definitions", []):
+                clean_def = BeautifulSoup(d.get("definition", ""), "html.parser").get_text(" ", strip=True)
+                if clean_def:
+                    defs.append(clean_def)
+                if len(defs) >= 2:
+                    break
+            if len(defs) >= 2:
+                break
+        if defs:
+            return "Förklaring (Wiktionary): " + " / ".join(defs)
+    except Exception:
+        pass
+    return ""
+
+
+def lookup_lexin(surface_form: str, lemma: str) -> tuple[str, str, str]:
+    """Returns (explanation, resolved_lemma, direct_lexin_url)."""
     index = load_lexicon_index()
+    search_pool = list(dict.fromkeys([lemma.lower()] + _candidate_lemmas(surface_form)))
 
-    if not index:
-        return (
-            "Ordboksfilen kunde inte hämtas – öppna länken nedan i Lexin.",
-            direct_url,
-        )
+    if index:
+        for cand in search_pool:
+            if cand in index:
+                direct_url = f"http://lexin2.nada.kth.se/lexin/#searchinfo=to,swe_swe,{quote(cand)};"
+                return index[cand][0], cand, direct_url
 
-    guessed = _guess_swedish_lemma(surface_form, index)
-    for candidate in dict.fromkeys([lemma.lower(), surface_form.lower(), guessed]):
-        if candidate in index:
-            return index[candidate][0], direct_url
+    # Fallback to Swedish Wiktionary if not found in local XML
+    for cand in search_pool[:4]:
+        wiki_text = _lookup_sv_wiktionary(cand)
+        if wiki_text:
+            direct_url = f"http://lexin2.nada.kth.se/lexin/#searchinfo=to,swe_swe,{quote(cand)};"
+            return wiki_text, cand, direct_url
 
+    best_lemma = search_pool[1] if len(search_pool) > 1 else lemma.lower()
+    direct_url = f"http://lexin2.nada.kth.se/lexin/#searchinfo=to,swe_swe,{quote(best_lemma)};"
     return (
-        f"Ingen exakt träff för '{lemma}' i den lokala ordlistan – öppna i Lexin nedan.",
+        f"Ingen exakt träff för '{best_lemma}' i ordlistan – öppna fullständig post i Lexin nedan.",
+        best_lemma,
         direct_url,
     )
 
@@ -156,10 +210,10 @@ def lookup_selection(selected_text: str, paragraph: str) -> dict:
     if len(doc) == 1:
         token = doc[0]
         raw_lemma = token.lemma_.lower() if token.lemma_ else clean_sel.lower()
-        lemma = raw_lemma or clean_sel.lower()
+        initial_lemma = raw_lemma or clean_sel.lower()
         pos = POS_LABELS_SV.get(token.pos_, token.pos_ or "Ord")
     else:
-        lemma = clean_sel.lower()
+        initial_lemma = clean_sel.lower()
         pos = "Uttryck / Fras"
 
     para_doc = nlp(paragraph)
@@ -169,11 +223,11 @@ def lookup_selection(selected_text: str, paragraph: str) -> dict:
             matching_sentence = sent.text.strip()
             break
 
-    explanation, lexin_url = lookup_lexin(clean_sel.lower(), lemma)
+    explanation, resolved_lemma, lexin_url = lookup_lexin(clean_sel.lower(), initial_lemma)
 
     return {
         "surface_form": clean_sel,
-        "lemma": lemma,
+        "lemma": resolved_lemma,
         "pos": pos,
         "meaning": explanation,
         "lexin_url": lexin_url,
