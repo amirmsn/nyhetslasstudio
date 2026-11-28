@@ -2,19 +2,26 @@
 <html lang="sv">
 <head>
   <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <style>
+    :root {
+      --text-color: #0f172a;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --text-color: #f1f5f9;
+      }
+    }
     html, body {
       margin: 0;
       padding: 0;
       overflow: hidden;
       background-color: transparent;
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      color: #f1f5f9;
+      color: var(--text-color);
       line-height: 1.9;
       font-size: 1.12rem;
-    }
-    @media (prefers-color-scheme: light) {
-      html, body { color: #0f172a; }
+      -webkit-tap-highlight-color: transparent;
     }
     #wrapper {
       width: 100%;
@@ -24,26 +31,29 @@
     }
     p {
       margin: 0 0 1.15em 0;
+      color: var(--text-color);
     }
     p:last-child {
       margin-bottom: 0;
     }
     .word-token {
       cursor: pointer;
-      border-bottom: 1px dotted rgba(148, 163, 184, 0.65);
+      touch-action: manipulation;
+      color: var(--text-color);
+      border-bottom: 1px dotted rgba(148, 163, 184, 0.75);
       border-radius: 3px;
       padding: 0 1px;
       transition: background-color 0.12s ease, border-color 0.12s ease;
     }
-    .word-token:hover {
-      background-color: rgba(250, 204, 21, 0.25);
+    .word-token:hover, .word-token:active {
+      background-color: rgba(250, 204, 21, 0.28);
       border-bottom: 1px solid #facc15;
     }
     .word-token.saved-word {
       border-bottom: 2px dashed #38bdf8;
       padding-bottom: 1px;
     }
-    .word-token.saved-word:hover {
+    .word-token.saved-word:hover, .word-token.saved-word:active {
       background-color: rgba(56, 189, 248, 0.22);
       border-bottom: 2px solid #38bdf8;
     }
@@ -51,6 +61,7 @@
       font-size: 0.85rem;
       opacity: 0.75;
       margin-bottom: 14px;
+      color: var(--text-color);
     }
   </style>
 </head>
@@ -89,7 +100,6 @@
     }
 
     function renderInteractiveParagraph(paragraph, savedSet) {
-      // Split into Swedish word tokens (including internal hyphens/apostrophes) and non-word separators
       const tokens = paragraph.split(/([A-Za-zÅÄÖåäöÉéÜü]+(?:[-'][A-Za-zÅÄÖåäöÉéÜü]+)*)/g);
       return tokens
         .map(part => {
@@ -97,18 +107,15 @@
           if (/^[A-Za-zÅÄÖåäöÉéÜü]/.test(part)) {
             const isSaved = savedSet.has(part.toLowerCase());
             const cls = isSaved ? "word-token saved-word" : "word-token";
-            return `<span class="${cls}" data-word="${escapeHtml(part)}">${escapeHtml(part)}</span>`;
+            return `<span class="${cls}" role="button" tabindex="0" data-word="${escapeHtml(part)}">${escapeHtml(part)}</span>`;
           }
           return escapeHtml(part);
         })
         .join("");
     }
 
-    // Event delegation: single click on any .word-token opens the Lexin pop-up
-    document.getElementById("article-container").addEventListener("click", (event) => {
-      const tokenEl = event.target.closest(".word-token");
+    function triggerWordLookup(tokenEl) {
       if (!tokenEl) return;
-
       const clickedWord = tokenEl.getAttribute("data-word") || tokenEl.innerText.trim();
       const pEl = tokenEl.closest("p");
       const paragraphText = pEl ? pEl.innerText.trim() : clickedWord;
@@ -120,12 +127,25 @@
       };
 
       sendToStreamlit("streamlit:setComponentValue", { value: payload });
+    }
+
+    document.getElementById("article-container").addEventListener("click", (event) => {
+      const tokenEl = event.target.closest(".word-token");
+      if (tokenEl) {
+        triggerWordLookup(tokenEl);
+      }
     });
 
     let lastRenderedSignature = "";
 
     window.addEventListener("message", (event) => {
       if (event.data.type !== "streamlit:render") return;
+
+      // Sync text color directly with Streamlit's active theme (fixes invisible text on mobile)
+      if (event.data.theme && event.data.theme.textColor) {
+        document.documentElement.style.setProperty("--text-color", event.data.theme.textColor);
+      }
+
       const args = event.data.args || {};
       const paragraphs = args.paragraphs || [];
       const savedWords = args.saved_words || [];

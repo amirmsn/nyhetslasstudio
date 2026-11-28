@@ -69,6 +69,16 @@ def load_lexicon_index() -> dict[str, list[str]]:
             entry_text = "\n\n".join(parts)
             index.setdefault(headword, []).append(entry_text)
 
+    if not XML_PATH.exists():
+        try:
+            import urllib.request
+            urllib.request.urlretrieve(
+                "https://folkets-lexikon.csc.kth.se/folkets/folkets_sv_en_public.xml",
+                XML_PATH,
+            )
+        except Exception:
+            return {}
+
     return index
 
 
