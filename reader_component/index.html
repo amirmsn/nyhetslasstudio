@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="sv">
+<head>
+  <meta charset="UTF-8" />
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      overflow: hidden;
+      background-color: transparent;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      color: #f1f5f9;
+      line-height: 1.9;
+      font-size: 1.12rem;
+    }
+    @media (prefers-color-scheme: light) {
+      html, body { color: #0f172a; }
+    }
+    #wrapper {
+      width: 100%;
+      max-width: 900px;
+      box-sizing: border-box;
+      padding: 4px 2px 12px 2px;
+    }
+    p {
+      margin: 0 0 1.15em 0;
+    }
+    p:last-child {
+      margin-bottom: 0;
+    }
+    .word-token {
+      cursor: pointer;
+      border-bottom: 1px dotted rgba(148, 163, 184, 0.65);
+      border-radius: 3px;
+      padding: 0 1px;
+      transition: background-color 0.12s ease, border-color 0.12s ease;
+    }
+    .word-token:hover {
+      background-color: rgba(250, 204, 21, 0.25);
+      border-bottom: 1px solid #facc15;
+    }
+    .word-token.saved-word {
+      border-bottom: 2px dashed #38bdf8;
+      padding-bottom: 1px;
+    }
+    .word-token.saved-word:hover {
+      background-color: rgba(56, 189, 248, 0.22);
+      border-bottom: 2px solid #38bdf8;
+    }
+    .hint {
+      font-size: 0.85rem;
+      opacity: 0.75;
+      margin-bottom: 14px;
+    }
+  </style>
+</head>
+<body>
+  <div id="wrapper">
+    <div class="hint">💡 Klicka på valfritt understruket ord i texten för att se ordförklaringen.</div>
+    <div id="article-container"></div>
+  </div>
+
+  <script>
+    function sendToStreamlit(type, data) {
+      window.parent.postMessage(
+        Object.assign({ isStreamlitMessage: true, type: type }, data),
+        "*"
+      );
+    }
+
+    let lastSentHeight = 0;
+
+    function setFrameHeight() {
+      const wrapper = document.getElementById("wrapper");
+      if (!wrapper) return;
+      const exactHeight = Math.ceil(wrapper.getBoundingClientRect().height);
+      if (exactHeight > 0 && exactHeight !== lastSentHeight) {
+        lastSentHeight = exactHeight;
+        sendToStreamlit("streamlit:setFrameHeight", { height: exactHeight });
+      }
+    }
+
+    function escapeHtml(str) {
+      return str
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+
+    function renderInteractiveParagraph(paragraph, savedSet) {
+      // Split into Swedish word tokens (including internal hyphens/apostrophes) and non-word separators
+      const tokens = paragraph.split(/([A-Za-zÅÄÖåäöÉéÜü]+(?:[-'][A-Za-zÅÄÖåäöÉéÜü]+)*)/g);
+      return tokens
+        .map(part => {
+          if (!part) return "";
+          if (/^[A-Za-zÅÄÖåäöÉéÜü]/.test(part)) {
+            const isSaved = savedSet.has(part.toLowerCase());
+            const cls = isSaved ? "word-token saved-word" : "word-token";
+            return `<span class="${cls}" data-word="${escapeHtml(part)}">${escapeHtml(part)}</span>`;
+          }
+          return escapeHtml(part);
+        })
+        .join("");
+    }
+
+    // Event delegation: single click on any .word-token opens the Lexin pop-up
+    document.getElementById("article-container").addEventListener("click", (event) => {
+      const tokenEl = event.target.closest(".word-token");
+      if (!tokenEl) return;
+
+      const clickedWord = tokenEl.getAttribute("data-word") || tokenEl.innerText.trim();
+      const pEl = tokenEl.closest("p");
+      const paragraphText = pEl ? pEl.innerText.trim() : clickedWord;
+
+      const payload = {
+        selected_text: clickedWord,
+        paragraph: paragraphText,
+        event_id: Date.now() + "_" + Math.random().toString(36).slice(2, 7)
+      };
+
+      sendToStreamlit("streamlit:setComponentValue", { value: payload });
+    });
+
+    let lastRenderedSignature = "";
+
+    window.addEventListener("message", (event) => {
+      if (event.data.type !== "streamlit:render") return;
+      const args = event.data.args || {};
+      const paragraphs = args.paragraphs || [];
+      const savedWords = args.saved_words || [];
+
+      const signature = JSON.stringify({ paragraphs, savedWords });
+      if (signature !== lastRenderedSignature) {
+        lastRenderedSignature = signature;
+        const savedSet = new Set(
+          savedWords.filter(w => w && w.length > 0).map(w => w.toLowerCase())
+        );
+        const container = document.getElementById("article-container");
+        container.innerHTML = paragraphs
+          .map(p => `<p>${renderInteractiveParagraph(p, savedSet)}</p>`)
+          .join("");
+        requestAnimationFrame(setFrameHeight);
+      }
+    });
+
+    window.addEventListener("resize", () => {
+      lastSentHeight = 0;
+      setFrameHeight();
+    });
+
+    sendToStreamlit("streamlit:componentReady", { apiVersion: 1 });
+  </script>
+</body>
+</html>
