@@ -14,6 +14,7 @@
 #   5. When the user clicks a word, it looks up that word's meaning (using
 #      NLP + a Swedish-English dictionary) and shows it in a popup window.
 
+import base64  # Used to embed the flag image directly into the page's HTML (no separate network request needed).
 import html  # Built-in module used to safely escape text before putting it into HTML (prevents broken/unsafe HTML).
 import sys
 from pathlib import Path
@@ -28,8 +29,22 @@ import nlp_engine  # Handles looking up word meanings (dictionary + grammar).
 import scraper  # Handles downloading article lists and article text from the news website.
 from reader_component import article_reader  # Our custom "clickable text" HTML widget.
 
+# A real Swedish flag image file (see assets/generate_sweden_flag.py). We use
+# this instead of typing the 🇸🇪 emoji character directly: flag emoji only
+# look like flags if the viewer's operating system font supports it, and
+# Windows intentionally does NOT draw country flag emoji as flags (it shows
+# plain letters like "SE" instead). An actual image renders identically in
+# every browser/OS, so this avoids the "flag missing on some browsers" issue.
+SWEDEN_FLAG_ICON = Path(__file__).resolve().parent / "assets" / "sweden_flag.png"
+# Pre-encode the flag image as base64 text so we can embed it directly inside
+# the HTML below (a "data URI"), instead of relying on Streamlit's st.image()
+# widget - which applies rounded corners by default and doesn't line up
+# vertically with regular text. Embedding our own <img> tag lets us control
+# both things precisely.
+SWEDEN_FLAG_ICON_B64 = base64.b64encode(SWEDEN_FLAG_ICON.read_bytes()).decode("ascii")
+
 # Configure basic page settings: browser tab title, icon, and a wide layout.
-st.set_page_config(page_title="8 Sidor Lässtudio", page_icon="🇸🇪", layout="wide")
+st.set_page_config(page_title="8 Sidor Lässtudio", page_icon=str(SWEDEN_FLAG_ICON), layout="wide")
 
 # "Session state" is Streamlit's way of remembering values between reruns of
 # the script (normally every variable would reset each time the page reruns).
@@ -73,7 +88,23 @@ def show_word_popup(word_info: dict):
 # --- Sidebar ---
 # Everything inside this "with" block is drawn in the left-hand sidebar panel.
 with st.sidebar:
-    st.title("🇸🇪 8 Sidor Lässtudio")
+    # Show the flag image next to the title instead of the 🇸🇪 emoji
+    # character, for the same cross-browser reason explained above. We build
+    # this as one flex row (image + heading side-by-side) so the two always
+    # line up vertically, and we set the image's border-radius to 0 so it
+    # keeps square corners instead of Streamlit's default rounded image style.
+    st.markdown(
+        f"""
+        <div style="display:flex; align-items:center; gap:0.5rem; margin-bottom:0.5rem; white-space:nowrap;">
+            <img src="data:image/png;base64,{SWEDEN_FLAG_ICON_B64}"
+                 style="width:28px; height:auto; display:block; border-radius:0; flex-shrink:0;" />
+            <h1 style="margin:0; padding:0; font-size:1.5rem; font-weight:700; line-height:1.2;">
+                8 Sidor Lässtudio
+            </h1>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
     # Dropdown menu letting the user pick which news category to browse.
     category = st.selectbox(
         "Välj nyhetskategori",
