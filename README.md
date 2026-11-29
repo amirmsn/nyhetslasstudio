@@ -1,10 +1,11 @@
-# 8 Sidor Lässtudio 🇸🇪📖
+# Nyhetslässtudio 🇸🇪📖
 
-A small **Streamlit** web app for people learning Swedish. It shows simplified
-Swedish news from [8 Sidor](https://8sidor.se) (easy-to-read news, "8 Sidor"
-= "8 Pages") and lets the reader **click any word in the article** to
-instantly see its meaning — base form, word type (noun/verb/adjective...),
-a Swedish/English explanation, and an example sentence.
+A small **Streamlit** web app for people learning Swedish. It gathers Swedish
+news from two different sources — [8 Sidor](https://8sidor.se) (simplified,
+easy-to-read news) and [Omni](https://omni.se) (regular, full-complexity
+news) — and lets the reader **click any word in an article** to instantly
+see its meaning — base form, word type (noun/verb/adjective...), a
+Swedish/English explanation, and an example sentence.
 
 > This README explains what the project does, what each file is responsible
 > for, how to set it up, and how to keep it running smoothly over time.
@@ -13,10 +14,12 @@ a Swedish/English explanation, and an example sentence.
 
 ## 1. What the app actually does
 
-1. The sidebar lets the user pick a news **category** (Sverige, Politik,
-   Världen, Din vardag, Sport, Kultur).
+1. The sidebar lets the user pick a **news source** ("8 Sidor" or "Omni"),
+   then a **category** within that source (e.g. Sverige/Politik for 8 Sidor,
+   or Inrikes/Ekonomi/Sport for Omni).
 2. The app **downloads** ("scrapes") the list of recent article headlines
-   for that category directly from 8sidor.se (there is no official API).
+   for that category directly from the chosen website (neither site offers
+   an official public API).
 3. When the user selects an article, the app downloads that article's full
    text, title, and header image.
 4. The article text is rendered with a **custom interactive component**: every
@@ -33,10 +36,13 @@ a Swedish/English explanation, and an example sentence.
 User's browser
      │
      ▼
-app.py  ──────────────► scraper.py  ──────► https://8sidor.se
-  │  (Streamlit UI,            (downloads article
-  │   page logic,               lists & article text)
-  │   caching)
+app.py ──┬──► scraper.py ──────► https://8sidor.se
+  │      │      (downloads 8 Sidor article lists & text)
+  │      │
+  │      └──► omni_scraper.py ──► https://omni.se
+  │             (downloads Omni article lists & text)
+  │  (Streamlit UI, page logic, caching - picks whichever
+  │   scraper module matches the sidebar's source choice)
   │
   ├──► reader_component/ (index.html + __init__.py)
   │       Custom HTML/JS widget rendered in an <iframe>.
@@ -50,6 +56,11 @@ app.py  ──────────────► scraper.py  ────�
           └──► sv.wiktionary.org API — online fallback if word isn't in the XML
 ```
 
+Both scraper modules return the exact same shape of data (a dict with
+`title`, `paragraphs`, `image_url`, `url`), so everything downstream of
+scraping (hero image, reader component, word lookup) works identically
+regardless of which news source an article came from.
+
 Streamlit re-runs `app.py` from top to bottom on every user interaction
 (button click, word click, category change, etc.) — it is not a traditional
 "start once and keep running" script, so keep that mental model in mind when
@@ -59,9 +70,10 @@ reading or changing the code.
 
 | File / folder | Responsibility |
 |---|---|
-| [`app.py`](./app.py) | The main Streamlit page. Builds the sidebar (category picker, article list), renders the selected article (title, hero image, body via `reader_component`), and opens the word-meaning popup when a word is clicked. This is the file you run to start the app. |
+| [`app.py`](./app.py) | The main Streamlit page. Builds the sidebar (news source picker, category picker, article list), renders the selected article (title, hero image, body via `reader_component`), and opens the word-meaning popup when a word is clicked. This is the file you run to start the app. |
 | [`scraper.py`](./scraper.py) | All web-scraping logic for **8sidor.se**: `fetch_article_links()` gets the headline list for a category, `fetch_article_content()` gets one article's title, paragraphs, and image. Uses `requests` + `BeautifulSoup`. |
-| [`nlp_engine.py`](./nlp_engine.py) | The "dictionary brain". Loads the spaCy Swedish model (`load_nlp`), loads/parses the local dictionary XML into a fast lookup index (`load_lexicon_index`), guesses possible base forms for inflected Swedish words (`_candidate_lemmas`), queries Swedish Wiktionary as a fallback (`_lookup_sv_wiktionary`), and ties it all together in `lookup_selection()`, which `app.py` calls whenever a word is clicked. |
+| [`omni_scraper.py`](./omni_scraper.py) | All web-scraping logic for **omni.se** (the same two functions as `scraper.py`, so `app.py` can treat both sources interchangeably). Also defines `CATEGORIES`, the mapping from Swedish category labels to Omni's URL slugs. |
+| [`nlp_engine.py`](./nlp_engine.py) | The "dictionary brain". Loads the spaCy Swedish model (`load_nlp`), loads/parses the local dictionary XML into a fast lookup index (`load_lexicon_index`), guesses possible base forms for inflected Swedish words (`_candidate_lemmas`), queries Swedish Wiktionary as a fallback (`_lookup_sv_wiktionary`), and ties it all together in `lookup_selection()`, which `app.py` calls whenever a word is clicked. Source-agnostic: it works the same way for 8 Sidor and Omni text. |
 | [`reader_component/__init__.py`](./reader_component/__init__.py) | Registers the custom front-end widget (`article_reader`) as a reusable Streamlit component backed by `index.html`. |
 | [`reader_component/index.html`](./reader_component/index.html) | The actual front-end code (HTML/CSS/JS) for the clickable article text. Wraps each word in a `<span>`, listens for clicks, and sends the clicked word back to Python via Streamlit's `postMessage` protocol. Also auto-resizes its iframe height and adapts to Streamlit's light/dark theme. |
 | [`folkets_sv_en.xml`](./folkets_sv_en.xml) | A local copy of the **Folkets lexikon** Swedish-English dictionary (from KTH). This is the primary source of word definitions. If missing, `nlp_engine.py` automatically re-downloads it on first run. ⚠️ This file is large (~15 MB) — see [Maintenance](#5-maintaining-the-project) below. |
@@ -112,8 +124,11 @@ click any underlined word to see its meaning.
 
 ### Using the app
 
+- **"Nyhetskälla"** dropdown — choose which news source to browse: "8 Sidor"
+  (simplified/easy-reading news) or "Omni" (regular news, more varied
+  vocabulary - good for more advanced learners).
 - **"Uppdatera rubriker"** button — clears the cached headline list and
-  re-downloads the latest headlines for the selected category.
+  re-downloads the latest headlines for the selected source/category.
 - Clicking a word opens a popup showing: the clicked word, its base
   (dictionary) form, its word type, an explanation, a link to look it up
   directly on Lexin, and an example sentence from the article.
@@ -123,11 +138,14 @@ click any underlined word to see its meaning.
 ### Caching behavior
 
 The app uses Streamlit's caching decorators to avoid unnecessary network
-calls and slow reloads:
+calls and slow reloads. Each news source has its own pair of cached
+functions in `app.py` (e.g. `cached_links_8sidor`/`cached_article_8sidor` and
+`cached_links_omni`/`cached_article_omni`), but they all follow the same
+pattern:
 
-- `@st.cache_data(ttl=1800, ...)` on `cached_links()` in `app.py` — headline
-  lists are cached for 30 minutes.
-- `@st.cache_data(ttl=3600, ...)` on `cached_article()` in `app.py` — full
+- `@st.cache_data(ttl=1800, ...)` on the `cached_links_*` functions —
+  headline lists are cached for 30 minutes.
+- `@st.cache_data(ttl=3600, ...)` on the `cached_article_*` functions — full
   article content is cached for 1 hour.
 - `@st.cache_resource` on `load_nlp()` and `load_lexicon_index()` in
   `nlp_engine.py` — the NLP model and dictionary index are loaded once and
@@ -139,21 +157,30 @@ If you change scraping/NLP logic and the app seems to show "stale" results
 while testing, restart the Streamlit process (caches are in-memory) or use
 `.clear()` on the relevant cached function.
 
-### If the scraper breaks
+### If a scraper breaks
 
-`scraper.py` works by reading 8sidor.se's HTML structure (CSS selectors like
-`article a[href]`, `h2 a[href]`). **8 Sidor is a third-party website and can
-change its page layout at any time**, which may break `fetch_article_links()`
-or `fetch_article_content()`. If articles stop showing up or text/images look
-wrong:
+Both `scraper.py` (8 Sidor) and `omni_scraper.py` (Omni) work by reading
+their website's HTML structure. **Both are third-party websites and can
+change their page layout at any time**, which may break `fetch_article_links()`
+or `fetch_article_content()` in either module. If articles stop showing up
+or text/images look wrong:
 
 1. Open the affected page in a browser and inspect its current HTML
    structure (dev tools → "Inspect element").
-2. Update the CSS selectors / filtering rules in `scraper.py` to match the
-   new structure.
+2. Update the selectors/filtering rules in the relevant scraper module to
+   match the new structure.
 3. Keep requests polite: the `HEADERS` dict sets a browser-like
    `User-Agent`, and `limit`/timeouts keep requests bounded — don't remove
    these when editing.
+
+Omni in particular uses auto-generated CSS class names that change whenever
+Omni redeploys their site (e.g. `_teaserTitle_omy5o_1`). `omni_scraper.py`
+deliberately avoids matching on those hashed class names where possible,
+preferring the `data-testid="article-teaser-link"` attribute and the
+`aria-label` attribute instead, since those are far less likely to change.
+If Omni's scraper breaks, check whether those attributes still exist before
+reaching for CSS class selectors. Omni's real category URLs can be
+rediscovered via their sitemap: `https://omni.se/sitemap-static.xml`.
 
 ### Keeping the dictionary (`folkets_sv_en.xml`) fresh
 
@@ -204,10 +231,10 @@ and shouldn't be tracked. It's recommended to:
 ### No automated tests yet
 
 There is currently no test suite. If you add new features (especially to
-`scraper.py`'s HTML parsing or `nlp_engine.py`'s suffix-stripping/lemma
-logic), consider adding small unit tests around those pure functions (e.g.
-`_candidate_lemmas()`) using sample HTML/text fixtures, so future HTML or
-grammar-rule changes are easier to verify.
+either scraper module's HTML parsing or `nlp_engine.py`'s
+suffix-stripping/lemma logic), consider adding small unit tests around
+those pure functions (e.g. `_candidate_lemmas()`) using sample HTML/text
+fixtures, so future HTML or grammar-rule changes are easier to verify.
 
 ### Deploying (e.g. Streamlit Community Cloud)
 
@@ -216,16 +243,17 @@ The app is compatible with Streamlit Community Cloud. Keep in mind:
 - The **first load** after a deploy/restart will be slower, since the app
   needs to download the spaCy model and the dictionary XML if they aren't
   already cached/present.
-- Outbound internet access is required at runtime (for scraping 8sidor.se,
-  downloading the spaCy model/dictionary on first run, and the Wiktionary
-  fallback).
+- Outbound internet access is required at runtime (for scraping 8sidor.se
+  and omni.se, downloading the spaCy model/dictionary on first run, and the
+  Wiktionary fallback).
 
 ## 6. Data sources & attribution
 
-- **Article content**: scraped from [8sidor.se](https://8sidor.se), an
-  easy-to-read Swedish news service. This app is not affiliated with 8 Sidor;
+- **Article content**: scraped from [8sidor.se](https://8sidor.se) (an
+  easy-to-read Swedish news service) and [omni.se](https://omni.se) (a
+  Swedish news aggregator). This app is not affiliated with either service;
   it links back to the original article URL as its source. Please respect
-  their site and avoid aggressive/high-frequency scraping.
+  both sites and avoid aggressive/high-frequency scraping.
 - **Dictionary data**: [Folkets lexikon](https://folkets-lexikon.csc.kth.se/)
   (Swedish-English dictionary maintained by KTH), downloaded as a public XML
   export.
@@ -235,8 +263,12 @@ The app is compatible with Streamlit Community Cloud. Keep in mind:
 
 ## 7. Known limitations
 
-- Scraping an external website means the app can break whenever 8sidor.se
-  changes its page structure (see [Maintaining the project](#5-maintaining-the-project)).
+- Scraping external websites means the app can break whenever 8sidor.se or
+  omni.se changes its page structure (see [Maintaining the project](#5-maintaining-the-project)).
+- Omni marks subscriber-only articles with an "Omni Mer" label; `omni_scraper.py`
+  filters those out of the headline list since their full text isn't
+  readable anyway. If Omni changes that label's wording, premium articles
+  may start appearing in the list (and show only a short/empty body).
 - Swedish base-form guessing uses a hand-written suffix-stripping heuristic
   (`_candidate_lemmas`) in addition to spaCy's lemmatizer; it's a best-effort
   approach and won't always find the "textbook correct" base form for

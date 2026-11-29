@@ -6,13 +6,21 @@
 # rather than a traditional program that runs once.
 #
 # What this app does, in plain language:
-#   1. Shows a sidebar where the user can pick a news category.
+#   1. Shows a sidebar where the user first picks a news SOURCE (8 Sidor or
+#      Omni), then a category within that source.
 #   2. Downloads ("scrapes") the list of article headlines for that category.
 #   3. When the user picks an article, it downloads the full article text.
 #   4. It displays the article text using a custom HTML component where every
 #      word is clickable.
 #   5. When the user clicks a word, it looks up that word's meaning (using
 #      NLP + a Swedish-English dictionary) and shows it in a popup window.
+#
+# Each news source is scraped by its own dedicated module (scraper.py for
+# 8 Sidor, omni_scraper.py for Omni, aftonbladet_scraper.py for Aftonbladet),
+# but all of them return the exact same shape of data (a dict with "title",
+# "paragraphs", "image_url", "url"), so the rest of this file (hero image,
+# reader component, word lookup) doesn't need to know or care which source
+# an article came from.
 
 import base64  # Used to embed the flag image directly into the page's HTML (no separate network request needed).
 import html  # Built-in module used to safely escape text before putting it into HTML (prevents broken/unsafe HTML).
@@ -26,7 +34,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 # Import our own helper modules (other .py files in this project).
 import nlp_engine  # Handles looking up word meanings (dictionary + grammar).
-import scraper  # Handles downloading article lists and article text from the news website.
+import scraper  # Handles downloading article lists and article text from 8 Sidor.
+import omni_scraper  # Handles downloading article lists and article text from Omni.
+import aftonbladet_scraper  # Handles downloading article lists and article text from Aftonbladet.
 from reader_component import article_reader  # Our custom "clickable text" HTML widget.
 
 # A real Swedish flag image file (see assets/generate_sweden_flag.py). We use
@@ -44,7 +54,7 @@ SWEDEN_FLAG_ICON = Path(__file__).resolve().parent / "assets" / "sweden_flag.png
 SWEDEN_FLAG_ICON_B64 = base64.b64encode(SWEDEN_FLAG_ICON.read_bytes()).decode("ascii")
 
 # Configure basic page settings: browser tab title, icon, and a wide layout.
-st.set_page_config(page_title="8 Sidor Lässtudio", page_icon=str(SWEDEN_FLAG_ICON), layout="wide")
+st.set_page_config(page_title="Nyhetslässtudio", page_icon=str(SWEDEN_FLAG_ICON), layout="wide")
 
 # "Session state" is Streamlit's way of remembering values between reruns of
 # the script (normally every variable would reset each time the page reruns).
@@ -57,17 +67,42 @@ if "last_handled_event" not in st.session_state:
 # @st.cache_data tells Streamlit: "remember the result of this function for a
 # while, and if it's called again with the same arguments, reuse the saved
 # result instead of running it again." This avoids re-downloading data from
-# the internet every single time the page reruns.
+# the internet every single time the page reruns. Each news source gets its
+# own pair of cached functions, since they call different scraper modules.
 @st.cache_data(ttl=1800, show_spinner="Hämtar nyheter från 8 Sidor...")  # ttl=1800 seconds = cache expires after 30 minutes.
-def cached_links(category: str):
-    """Get the list of article headlines/links for a given news category (cached)."""
+def cached_links_8sidor(category: str):
+    """Get the list of article headlines/links for a given 8 Sidor category (cached)."""
     return scraper.fetch_article_links(category=category, limit=12)
 
 
 @st.cache_data(ttl=3600, show_spinner="Laddar artikel...")  # ttl=3600 seconds = cache expires after 1 hour.
-def cached_article(url: str):
-    """Get the full text/content of one article (cached so re-reading is instant)."""
+def cached_article_8sidor(url: str):
+    """Get the full text/content of one 8 Sidor article (cached so re-reading is instant)."""
     return scraper.fetch_article_content(url)
+
+
+@st.cache_data(ttl=1800, show_spinner="Hämtar nyheter från Omni...")
+def cached_links_omni(category: str):
+    """Get the list of article headlines/links for a given Omni category (cached)."""
+    return omni_scraper.fetch_article_links(category=category, limit=12)
+
+
+@st.cache_data(ttl=3600, show_spinner="Laddar artikel...")
+def cached_article_omni(url: str):
+    """Get the full text/content of one Omni article (cached so re-reading is instant)."""
+    return omni_scraper.fetch_article_content(url)
+
+
+@st.cache_data(ttl=1800, show_spinner="Hämtar nyheter från Aftonbladet...")
+def cached_links_aftonbladet(category: str):
+    """Get the list of article headlines/links for a given Aftonbladet category (cached)."""
+    return aftonbladet_scraper.fetch_article_links(category=category, limit=12)
+
+
+@st.cache_data(ttl=3600, show_spinner="Laddar artikel...")
+def cached_article_aftonbladet(url: str):
+    """Get the full text/content of one Aftonbladet article (cached so re-reading is instant)."""
+    return aftonbladet_scraper.fetch_article_content(url)
 
 
 # @st.dialog creates a popup/modal window. This function builds the popup that
@@ -99,25 +134,58 @@ with st.sidebar:
             <img src="data:image/png;base64,{SWEDEN_FLAG_ICON_B64}"
                  style="width:28px; height:auto; display:block; border-radius:0; flex-shrink:0;" />
             <h1 style="margin:0; padding:0; font-size:1.5rem; font-weight:700; line-height:1.2;">
-                8 Sidor Lässtudio
+                Nyhetslässtudio
             </h1>
         </div>
         """,
         unsafe_allow_html=True,
     )
-    # Dropdown menu letting the user pick which news category to browse.
-    category = st.selectbox(
-        "Välj nyhetskategori",
-        ["Sverige", "Politik", "Världen", "Din vardag", "Sport", "Kultur"],
-    )
 
-    # Clicking this button clears the cached headline list, forcing a fresh
-    # download next time `cached_links` is called (useful to get new news).
-    if st.button("Uppdatera rubriker", use_container_width=True):
-        cached_links.clear()
+    # Dropdown menu letting the user pick which news SOURCE to read from.
+    # Everything below (categories, headlines, "refresh" button) depends on
+    # this choice, so we handle each source in its own branch.
+    source = st.selectbox("Nyhetskälla", ["8 Sidor", "Omni", "Aftonbladet"])
 
-    # Fetch (or reuse cached) headlines for the selected category.
-    articles = cached_links(category)
+    if source == "8 Sidor":
+        # Dropdown menu letting the user pick which news category to browse.
+        category = st.selectbox(
+            "Välj nyhetskategori",
+            ["Sverige", "Politik", "Världen", "Din vardag", "Sport", "Kultur"],
+        )
+
+        # Clicking this button clears the cached headline list, forcing a
+        # fresh download next time cached_links_8sidor() is called.
+        if st.button("Uppdatera rubriker", use_container_width=True):
+            cached_links_8sidor.clear()
+
+        # Fetch (or reuse cached) headlines for the selected category.
+        articles = cached_links_8sidor(category)
+    elif source == "Omni":
+        # Omni's categories have fixed URL slugs (see omni_scraper.CATEGORIES)
+        # rather than being derived from the label text, so we look the slug
+        # up from the dictionary instead of guessing it.
+        category_label = st.selectbox("Välj nyhetskategori", list(omni_scraper.CATEGORIES.keys()))
+        category_slug = omni_scraper.CATEGORIES[category_label]
+
+        if st.button("Uppdatera rubriker", use_container_width=True):
+            cached_links_omni.clear()
+
+        articles = cached_links_omni(category_slug)
+    else:  # source == "Aftonbladet"
+        # Like Omni, Aftonbladet's sections have fixed URL slugs (see
+        # aftonbladet_scraper.CATEGORIES) rather than being derived from the
+        # label text, so we look the slug up from the dictionary instead of
+        # guessing it.
+        category_label = st.selectbox(
+            "Välj nyhetskategori", list(aftonbladet_scraper.CATEGORIES.keys())
+        )
+        category_slug = aftonbladet_scraper.CATEGORIES[category_label]
+
+        if st.button("Uppdatera rubriker", use_container_width=True):
+            cached_links_aftonbladet.clear()
+
+        articles = cached_links_aftonbladet(category_slug)
+
     if not articles:
         # st.stop() immediately halts the script here, so nothing below runs
         # (there's no point showing an article reader if there are no articles).
@@ -131,8 +199,14 @@ with st.sidebar:
     selected_article = next(a for a in articles if a["title"] == selected_title)
 
 # --- Main Reader View ---
-# Download (or reuse cached) the full text of the article the user selected.
-article_data = cached_article(selected_article["url"])
+# Download (or reuse cached) the full text of the article the user selected,
+# using whichever source's cached fetch function matches the sidebar choice.
+if source == "8 Sidor":
+    article_data = cached_article_8sidor(selected_article["url"])
+elif source == "Omni":
+    article_data = cached_article_omni(selected_article["url"])
+else:  # source == "Aftonbladet"
+    article_data = cached_article_aftonbladet(selected_article["url"])
 # html.escape() makes the title safe to insert into raw HTML below, preventing
 # special characters (like <, >, ") from breaking the page layout.
 safe_title = html.escape(article_data["title"])
@@ -185,7 +259,7 @@ st.caption(f"Källa: {article_data['url']}")
 # wrapped so it can be clicked, and reports back which word was clicked.
 selection = article_reader(
     paragraphs=article_data["paragraphs"],
-    key=f"reader_{selected_article['url']}",  # Unique key per article so Streamlit treats each article as a separate component instance.
+    key=f"reader_{source}_{selected_article['url']}",  # Unique key per article so Streamlit treats each article as a separate component instance.
 )
 
 # `selection` is None until the user clicks a word. Once they do, it contains
