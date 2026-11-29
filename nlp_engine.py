@@ -35,16 +35,29 @@ from bs4 import BeautifulSoup  # Used to strip HTML tags out of Wiktionary's def
 from deep_translator import MyMemoryTranslator  # Free machine-translation service, used for contextual translation.
 
 # Translates spaCy's English grammar labels (like "NOUN") into Swedish labels
-# that are shown to the user (like "Substantiv").
+# that are shown to the user (like "Substantiv"). This covers the full set of
+# Universal Dependencies part-of-speech tags spaCy's Swedish model can
+# produce, so the popup should never need to fall back to a raw English tag
+# (or "Ord") unless the grammar model itself failed to load.
 POS_LABELS_SV = {
-    "NOUN": "Substantiv",
-    "VERB": "Verb",
     "ADJ": "Adjektiv",
-    "ADV": "Adverb",
     "ADP": "Preposition",
+    "ADV": "Adverb",
+    "AUX": "Hjälpverb",
+    "CCONJ": "Konjunktion",
+    "CONJ": "Konjunktion",  # Older Universal Dependencies tag, kept for compatibility.
+    "DET": "Determinerare",
+    "INTJ": "Interjektion",
+    "NOUN": "Substantiv",
+    "NUM": "Räkneord",
+    "PART": "Partikel",
     "PRON": "Pronomen",
-    "CONJ": "Konjunktion",
+    "PROPN": "Egennamn",
+    "PUNCT": "Skiljetecken",
     "SCONJ": "Subjunktion",
+    "SYM": "Symbol",
+    "VERB": "Verb",
+    "X": "Okänd ordklass",
 }
 
 # Path to the local copy of the Folkets lexikon (Swedish-English dictionary) XML file.
