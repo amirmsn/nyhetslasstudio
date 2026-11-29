@@ -1,6 +1,11 @@
-streamlit>=1.38.0
-requests>=2.32.0
-beautifulsoup4>=4.12.0
-spacy>=3.7.0
-pandas>=2.2.0
-deep-translator>=1.11.4
+# requirements.txt
+# ----------------
+# This lists the external Python packages (libraries) this app needs.
+# Install them all with:  pip install -r requirements.txt
+
+streamlit>=1.38.0        # Framework that turns this Python script into an interactive web app/UI.
+requests>=2.32.0         # Used to download web pages and call web APIs (news site, Wiktionary).
+beautifulsoup4>=4.12.0   # Used to parse/search HTML (scraping the news site, cleaning Wiktionary text).
+spacy>=3.7.0             # NLP library used to analyze Swedish grammar (word types, base forms, sentences).
+pandas>=2.2.0            # General-purpose data handling library (available for use if/when needed).
+deep-translator>=1.11.4  # Library for translating text between languages (available for use if/when needed).

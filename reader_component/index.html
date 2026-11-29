@@ -1,12 +1,32 @@
 <!DOCTYPE html>
+<!--
+  index.html
+  ----------
+  This is the front-end (browser) half of the custom "article_reader"
+  Streamlit component (see reader_component/__init__.py for the Python side).
+
+  What it does:
+    1. Receives the article's paragraphs of text from Python (Streamlit).
+    2. Splits each paragraph into individual words and wraps each word in a
+       clickable <span>, so the reader can tap/click any word.
+    3. When a word is clicked, it sends that word (plus its paragraph) back
+       to Python, which looks up its meaning and shows a popup.
+
+  Streamlit components communicate with the browser using `postMessage`
+  (a standard way for an iframe and its parent page to send messages to each
+  other), rather than normal function calls, because the component runs
+  inside an isolated <iframe>.
+-->
 <html lang="sv">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <style>
+    /* Default text color for light mode/backgrounds. */
     :root {
       --text-color: #0f172a;
     }
+    /* Switch to a light text color automatically if the user's system is in dark mode. */
     @media (prefers-color-scheme: dark) {
       :root {
         --text-color: #f1f5f9;
@@ -15,13 +35,13 @@
     html, body {
       margin: 0;
       padding: 0;
-      overflow: hidden;
-      background-color: transparent;
+      overflow: hidden; /* We manually resize the iframe to fit the content instead of showing scrollbars. */
+      background-color: transparent; /* Let Streamlit's own page background show through. */
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
       color: var(--text-color);
-      line-height: 1.9;
+      line-height: 1.9; /* Extra line spacing to make the article easier to read. */
       font-size: 1.12rem;
-      -webkit-tap-highlight-color: transparent;
+      -webkit-tap-highlight-color: transparent; /* Removes the gray flash some mobile browsers show when tapping. */
     }
     #wrapper {
       width: 100%;
@@ -36,19 +56,22 @@
     p:last-child {
       margin-bottom: 0;
     }
+    /* Style applied to every clickable word span. */
     .word-token {
       cursor: pointer;
-      touch-action: manipulation;
+      touch-action: manipulation; /* Avoids a tap delay on touchscreens. */
       color: var(--text-color);
-      border-bottom: 1px dotted rgba(148, 163, 184, 0.75);
+      border-bottom: 1px dotted rgba(148, 163, 184, 0.75); /* Dotted underline hints that the word is clickable. */
       border-radius: 3px;
       padding: 0 1px;
       transition: background-color 0.12s ease, border-color 0.12s ease;
     }
+    /* Highlight a word on hover (mouse) or active press (touch/click). */
     .word-token:hover, .word-token:active {
       background-color: rgba(250, 204, 21, 0.28);
       border-bottom: 1px solid #facc15;
     }
+    /* Small instructional hint shown above the article text. */
     .hint {
       font-size: 0.85rem;
       opacity: 0.75;
@@ -60,10 +83,15 @@
 <body>
   <div id="wrapper">
     <div class="hint">💡 Klicka på valfritt understruket ord i texten för att se ordförklaringen.</div>
+    <!-- The article's paragraphs get injected into this container by JavaScript below. -->
     <div id="article-container"></div>
   </div>
 
   <script>
+    // Sends a message from this iframe back up to the Streamlit page in the
+    // parent window. This is the standard way Streamlit custom components
+    // talk to Python - Streamlit's JS listens for these window messages and
+    // forwards their data to the Python side.
     function sendToStreamlit(type, data) {
       window.parent.postMessage(
         Object.assign({ isStreamlitMessage: true, type: type }, data),
@@ -73,6 +101,10 @@
 
     let lastSentHeight = 0;
 
+    // Streamlit components live inside a fixed-size iframe by default, so we
+    // have to measure our own content and tell Streamlit how tall to make
+    // the iframe, otherwise the article text would get cut off or leave
+    // extra empty space.
     function setFrameHeight() {
       const wrapper = document.getElementById("wrapper");
       if (!wrapper) return;
@@ -83,6 +115,8 @@
       }
     }
 
+    // Escapes special HTML characters so that article text can never be
+    // accidentally (or maliciously) interpreted as HTML/script tags.
     function escapeHtml(str) {
       return str
         .replace(/&/g, "&amp;")
@@ -91,41 +125,67 @@
         .replace(/"/g, "&quot;");
     }
 
+    // Takes one paragraph of plain text and returns an HTML string where
+    // every Swedish word is wrapped in a clickable <span class="word-token">,
+    // while punctuation/whitespace in between is left as plain text.
     function renderInteractiveParagraph(paragraph) {
+      // Split the paragraph into a list alternating between "word" and
+      // "non-word" chunks, keeping both because of the capturing group `()`
+      // in the regular expression. Words may include hyphens/apostrophes
+      // (e.g. "sin-egen", "Marie's") so they aren't split in the middle.
       const tokens = paragraph.split(/([A-Za-zÅÄÖåäöÉéÜü]+(?:[-'][A-Za-zÅÄÖåäöÉéÜü]+)*)/g);
       return tokens
         .map(part => {
           if (!part) return "";
+          // If this chunk starts with a letter, treat it as a clickable word.
           if (/^[A-Za-zÅÄÖåäöÉéÜü]/.test(part)) {
             return `<span class="word-token" role="button" tabindex="0" data-word="${escapeHtml(part)}">${escapeHtml(part)}</span>`;
           }
+          // Otherwise it's punctuation/spacing - just output it as-is (escaped).
           return escapeHtml(part);
         })
         .join("");
     }
 
+    // Listen for clicks anywhere inside the article container (instead of
+    // adding a separate click listener to every single word, which would be
+    // slower and more complex to manage).
     document.getElementById("article-container").addEventListener("click", (event) => {
+      // `closest(".word-token")` finds the nearest clicked element that is a
+      // word span, in case the click landed on a child element.
       const tokenEl = event.target.closest(".word-token");
-      if (!tokenEl) return;
+      if (!tokenEl) return; // Click wasn't on a word - ignore it.
 
       const clickedWord = tokenEl.getAttribute("data-word") || tokenEl.innerText.trim();
       const pEl = tokenEl.closest("p");
       const paragraphText = pEl ? pEl.innerText.trim() : clickedWord;
 
+      // Package up what was clicked, including a unique ID for this specific
+      // click (so Python can tell apart two clicks on the same word).
       const payload = {
         selected_text: clickedWord,
         paragraph: paragraphText,
         event_id: Date.now() + "_" + Math.random().toString(36).slice(2, 7)
       };
 
+      // Send the clicked word back to Streamlit/Python - this becomes the
+      // return value of the `article_reader()` Python function.
       sendToStreamlit("streamlit:setComponentValue", { value: payload });
     });
 
+    // Remembers the last set of paragraphs we rendered, so we can skip
+    // re-rendering the HTML if Streamlit sends us the exact same content
+    // again (this avoids losing scroll position / flashing on every rerun).
     let lastRenderedSignature = "";
 
+    // Streamlit sends a "streamlit:render" message (containing our component's
+    // arguments) every time the Python side reruns. This is how the
+    // `paragraphs` list passed from Python actually reaches our JavaScript.
     window.addEventListener("message", (event) => {
       if (event.data.type !== "streamlit:render") return;
 
+      // Match Streamlit's current light/dark theme text color, so our text
+      // stays legible regardless of which theme the user has selected.
       if (event.data.theme && event.data.theme.textColor) {
         document.documentElement.style.setProperty("--text-color", event.data.theme.textColor);
       }
@@ -133,6 +193,8 @@
       const args = event.data.args || {};
       const paragraphs = args.paragraphs || [];
 
+      // Only re-render the article HTML if the paragraphs actually changed
+      // (e.g. the user picked a different article), to avoid unnecessary work.
       const signature = JSON.stringify(paragraphs);
       if (signature !== lastRenderedSignature) {
         lastRenderedSignature = signature;
@@ -140,15 +202,22 @@
         container.innerHTML = paragraphs
           .map(p => `<p>${renderInteractiveParagraph(p)}</p>`)
           .join("");
+        // Wait for the browser to finish laying out the new HTML before
+        // measuring its height (requestAnimationFrame runs just before the
+        // next repaint).
         requestAnimationFrame(setFrameHeight);
       }
     });
 
+    // Re-measure and report our height whenever the window is resized (e.g.
+    // the user resizes their browser, or rotates a mobile device).
     window.addEventListener("resize", () => {
-      lastSentHeight = 0;
+      lastSentHeight = 0; // Force setFrameHeight() to report again even if the height ends up the same.
       setFrameHeight();
     });
 
+    // Tells Streamlit "this component's JavaScript has loaded and is ready
+    // to receive render messages" - required as the first message sent.
     sendToStreamlit("streamlit:componentReady", { apiVersion: 1 });
   </script>
 </body>

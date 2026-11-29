@@ -1,33 +1,65 @@
-import html
+# app.py
+# ------
+# This is the MAIN file of the web app. Streamlit reruns this entire script
+# from top to bottom every time the user interacts with the page (clicks a
+# button, selects a radio option, etc.), so think of it as "the page recipe"
+# rather than a traditional program that runs once.
+#
+# What this app does, in plain language:
+#   1. Shows a sidebar where the user can pick a news category.
+#   2. Downloads ("scrapes") the list of article headlines for that category.
+#   3. When the user picks an article, it downloads the full article text.
+#   4. It displays the article text using a custom HTML component where every
+#      word is clickable.
+#   5. When the user clicks a word, it looks up that word's meaning (using
+#      NLP + a Swedish-English dictionary) and shows it in a popup window.
+
+import html  # Built-in module used to safely escape text before putting it into HTML (prevents broken/unsafe HTML).
 import sys
 from pathlib import Path
-import streamlit as st
+import streamlit as st  # Streamlit is the framework that turns this Python script into a web app.
 
-# Ensure sibling modules resolve cleanly regardless of launch directory
+# This makes sure Python can find our other files (nlp_engine.py, scraper.py, etc.)
+# no matter which folder we were in when we started the app.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import nlp_engine
-import scraper
-from reader_component import article_reader
+# Import our own helper modules (other .py files in this project).
+import nlp_engine  # Handles looking up word meanings (dictionary + grammar).
+import scraper  # Handles downloading article lists and article text from the news website.
+from reader_component import article_reader  # Our custom "clickable text" HTML widget.
 
+# Configure basic page settings: browser tab title, icon, and a wide layout.
 st.set_page_config(page_title="8 Sidor Lässtudio", page_icon="🇸🇪", layout="wide")
 
+# "Session state" is Streamlit's way of remembering values between reruns of
+# the script (normally every variable would reset each time the page reruns).
+# Here we remember the ID of the last word-click event we already handled, so
+# we don't re-open the same popup twice for the same click.
 if "last_handled_event" not in st.session_state:
     st.session_state.last_handled_event = None
 
 
-@st.cache_data(ttl=1800, show_spinner="Hämtar nyheter från 8 Sidor...")
+# @st.cache_data tells Streamlit: "remember the result of this function for a
+# while, and if it's called again with the same arguments, reuse the saved
+# result instead of running it again." This avoids re-downloading data from
+# the internet every single time the page reruns.
+@st.cache_data(ttl=1800, show_spinner="Hämtar nyheter från 8 Sidor...")  # ttl=1800 seconds = cache expires after 30 minutes.
 def cached_links(category: str):
+    """Get the list of article headlines/links for a given news category (cached)."""
     return scraper.fetch_article_links(category=category, limit=12)
 
 
-@st.cache_data(ttl=3600, show_spinner="Laddar artikel...")
+@st.cache_data(ttl=3600, show_spinner="Laddar artikel...")  # ttl=3600 seconds = cache expires after 1 hour.
 def cached_article(url: str):
+    """Get the full text/content of one article (cached so re-reading is instant)."""
     return scraper.fetch_article_content(url)
 
 
+# @st.dialog creates a popup/modal window. This function builds the popup that
+# shows up after the user clicks a word in the article, explaining its meaning.
 @st.dialog("📖 Ordförklaring (Lexin)")
 def show_word_popup(word_info: dict):
+    """Display the word, its base form (lemma), word type, meaning, and an example sentence."""
     st.markdown(f"### {word_info['surface_form']}")
     st.caption(f"Grundform: **{word_info['lemma']}** · Ordklass: *{word_info['pos']}*")
 
@@ -39,30 +71,45 @@ def show_word_popup(word_info: dict):
 
 
 # --- Sidebar ---
+# Everything inside this "with" block is drawn in the left-hand sidebar panel.
 with st.sidebar:
     st.title("🇸🇪 8 Sidor Lässtudio")
+    # Dropdown menu letting the user pick which news category to browse.
     category = st.selectbox(
         "Välj nyhetskategori",
         ["Sverige", "Politik", "Världen", "Din vardag", "Sport", "Kultur"],
     )
 
+    # Clicking this button clears the cached headline list, forcing a fresh
+    # download next time `cached_links` is called (useful to get new news).
     if st.button("Uppdatera rubriker", use_container_width=True):
         cached_links.clear()
 
+    # Fetch (or reuse cached) headlines for the selected category.
     articles = cached_links(category)
     if not articles:
+        # st.stop() immediately halts the script here, so nothing below runs
+        # (there's no point showing an article reader if there are no articles).
         st.warning("Inga artiklar hittades just nu.")
         st.stop()
 
+    # Build a radio button list of article titles so the user can pick one to read.
     article_titles = [a["title"] for a in articles]
     selected_title = st.radio("Senaste artiklarna", article_titles)
+    # Find the full article dict (title + url) matching the title the user picked.
     selected_article = next(a for a in articles if a["title"] == selected_title)
 
 # --- Main Reader View ---
+# Download (or reuse cached) the full text of the article the user selected.
 article_data = cached_article(selected_article["url"])
+# html.escape() makes the title safe to insert into raw HTML below, preventing
+# special characters (like <, >, ") from breaking the page layout.
 safe_title = html.escape(article_data["title"])
 
 if article_data.get("image_url"):
+    # Some articles have a header image. If so, we build a custom HTML "hero"
+    # banner: the image as a background, with a dark gradient overlay and the
+    # article title written on top of it.
     safe_img = html.escape(article_data["image_url"], quote=True)
     st.markdown(
         f"""
@@ -94,24 +141,33 @@ if article_data.get("image_url"):
             </div>
         </div>
         """,
-        unsafe_allow_html=True,
+        unsafe_allow_html=True,  # Required because we're injecting raw HTML/CSS (Streamlit blocks this by default for safety).
     )
 else:
+    # No image available, so just show a plain text subheading instead.
     st.subheader(article_data["title"])
 
 st.caption(f"Källa: {article_data['url']}")
 
+# Render the article body using our custom component (see
+# reader_component/index.html). It displays each paragraph with every word
+# wrapped so it can be clicked, and reports back which word was clicked.
 selection = article_reader(
     paragraphs=article_data["paragraphs"],
-    key=f"reader_{selected_article['url']}",
+    key=f"reader_{selected_article['url']}",  # Unique key per article so Streamlit treats each article as a separate component instance.
 )
 
+# `selection` is None until the user clicks a word. Once they do, it contains
+# the clicked word, its paragraph, and a unique event_id.
 if (
     selection
     and selection.get("selected_text")
+    # Only react if this is a *new* click we haven't already shown a popup for
+    # (otherwise Streamlit reruns would keep reopening the same popup).
     and selection.get("event_id") != st.session_state.last_handled_event
 ):
     st.session_state.last_handled_event = selection["event_id"]
+    # Ask the NLP engine to figure out the word's meaning, base form, and word type.
     word_info = nlp_engine.lookup_selection(
         selection["selected_text"], selection["paragraph"]
     )

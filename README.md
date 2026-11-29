@@ -1,0 +1,253 @@
+# 8 Sidor Lässtudio 🇸🇪📖
+
+A small **Streamlit** web app for people learning Swedish. It shows simplified
+Swedish news from [8 Sidor](https://8sidor.se) (easy-to-read news, "8 Sidor"
+= "8 Pages") and lets the reader **click any word in the article** to
+instantly see its meaning — base form, word type (noun/verb/adjective...),
+a Swedish/English explanation, and an example sentence.
+
+> This README explains what the project does, what each file is responsible
+> for, how to set it up, and how to keep it running smoothly over time.
+
+---
+
+## 1. What the app actually does
+
+1. The sidebar lets the user pick a news **category** (Sverige, Politik,
+   Världen, Din vardag, Sport, Kultur).
+2. The app **downloads** ("scrapes") the list of recent article headlines
+   for that category directly from 8sidor.se (there is no official API).
+3. When the user selects an article, the app downloads that article's full
+   text, title, and header image.
+4. The article text is rendered with a **custom interactive component**: every
+   word is wrapped so it can be clicked/tapped.
+5. When a word is clicked, the app analyzes it with **NLP** (spaCy, for
+   Swedish grammar) to guess its dictionary base form and word type, then
+   looks up its meaning in a local Swedish-English dictionary file, falling
+   back to the Swedish Wiktionary online if the word isn't found locally.
+6. The meaning is shown in a popup dialog.
+
+## 2. How the pieces fit together
+
+```
+User's browser
+     │
+     ▼
+app.py  ──────────────► scraper.py  ──────► https://8sidor.se
+  │  (Streamlit UI,            (downloads article
+  │   page logic,               lists & article text)
+  │   caching)
+  │
+  ├──► reader_component/ (index.html + __init__.py)
+  │       Custom HTML/JS widget rendered in an <iframe>.
+  │       Splits article text into clickable word spans and
+  │       reports the clicked word back to app.py.
+  │
+  └──► nlp_engine.py
+          │
+          ├──► spaCy ("sv_core_news_md" model) — guesses word base form & type
+          ├──► folkets_sv_en.xml — local Swedish→English dictionary (primary source)
+          └──► sv.wiktionary.org API — online fallback if word isn't in the XML
+```
+
+Streamlit re-runs `app.py` from top to bottom on every user interaction
+(button click, word click, category change, etc.) — it is not a traditional
+"start once and keep running" script, so keep that mental model in mind when
+reading or changing the code.
+
+## 3. Project structure — what each file does
+
+| File / folder | Responsibility |
+|---|---|
+| [`app.py`](./app.py) | The main Streamlit page. Builds the sidebar (category picker, article list), renders the selected article (title, hero image, body via `reader_component`), and opens the word-meaning popup when a word is clicked. This is the file you run to start the app. |
+| [`scraper.py`](./scraper.py) | All web-scraping logic for **8sidor.se**: `fetch_article_links()` gets the headline list for a category, `fetch_article_content()` gets one article's title, paragraphs, and image. Uses `requests` + `BeautifulSoup`. |
+| [`nlp_engine.py`](./nlp_engine.py) | The "dictionary brain". Loads the spaCy Swedish model (`load_nlp`), loads/parses the local dictionary XML into a fast lookup index (`load_lexicon_index`), guesses possible base forms for inflected Swedish words (`_candidate_lemmas`), queries Swedish Wiktionary as a fallback (`_lookup_sv_wiktionary`), and ties it all together in `lookup_selection()`, which `app.py` calls whenever a word is clicked. |
+| [`reader_component/__init__.py`](./reader_component/__init__.py) | Registers the custom front-end widget (`article_reader`) as a reusable Streamlit component backed by `index.html`. |
+| [`reader_component/index.html`](./reader_component/index.html) | The actual front-end code (HTML/CSS/JS) for the clickable article text. Wraps each word in a `<span>`, listens for clicks, and sends the clicked word back to Python via Streamlit's `postMessage` protocol. Also auto-resizes its iframe height and adapts to Streamlit's light/dark theme. |
+| [`folkets_sv_en.xml`](./folkets_sv_en.xml) | A local copy of the **Folkets lexikon** Swedish-English dictionary (from KTH). This is the primary source of word definitions. If missing, `nlp_engine.py` automatically re-downloads it on first run. ⚠️ This file is large (~15 MB) — see [Maintenance](#5-maintaining-the-project) below. |
+| [`requirements.txt`](./requirements.txt) | The list of Python packages needed to run the app (install with `pip`). |
+| `__pycache__/` folders | Auto-generated Python bytecode caches. Not meant to be committed to git (see [Housekeeping](#housekeeping--gitignore)). |
+
+## 4. Getting started
+
+### Prerequisites
+
+- **Python 3.10+** (the project has been run with Python 3.13; anything
+  reasonably recent should work).
+- An internet connection the **first time** you run the app, because it needs to:
+  - download the spaCy Swedish language model (`sv_core_news_md`), and
+  - download `folkets_sv_en.xml` if it isn't already present.
+- `pip` for installing dependencies.
+
+### Installation
+
+```powershell
+# 1. Clone the repository
+git clone https://github.com/amirmsn/8sidor_lasstudio.git
+cd 8sidor_lasstudio
+
+# 2. (Recommended) create and activate a virtual environment
+python -m venv .venv
+.venv\Scripts\Activate.ps1
+
+# 3. Install the Python dependencies
+pip install -r requirements.txt
+
+# 4. (Optional but recommended) pre-download the Swedish spaCy model
+#    so the very first page load isn't slow. If you skip this, the app
+#    will try to download it automatically the first time it's needed.
+python -m spacy download sv_core_news_md
+```
+
+### Running the app
+
+```powershell
+streamlit run app.py
+```
+
+Streamlit will print a local URL (usually `http://localhost:8501`) — open it
+in your browser. Pick a category in the sidebar, choose an article, and
+click any underlined word to see its meaning.
+
+### Using the app
+
+- **"Uppdatera rubriker"** button — clears the cached headline list and
+  re-downloads the latest headlines for the selected category.
+- Clicking a word opens a popup showing: the clicked word, its base
+  (dictionary) form, its word type, an explanation, a link to look it up
+  directly on Lexin, and an example sentence from the article.
+
+## 5. Maintaining the project
+
+### Caching behavior
+
+The app uses Streamlit's caching decorators to avoid unnecessary network
+calls and slow reloads:
+
+- `@st.cache_data(ttl=1800, ...)` on `cached_links()` in `app.py` — headline
+  lists are cached for 30 minutes.
+- `@st.cache_data(ttl=3600, ...)` on `cached_article()` in `app.py` — full
+  article content is cached for 1 hour.
+- `@st.cache_resource` on `load_nlp()` and `load_lexicon_index()` in
+  `nlp_engine.py` — the NLP model and dictionary index are loaded once and
+  reused for the lifetime of the running app (they're expensive to rebuild).
+- `@st.cache_data(ttl=86400, ...)` on `_lookup_sv_wiktionary()` — individual
+  Wiktionary lookups are cached for 24 hours to avoid hammering their API.
+
+If you change scraping/NLP logic and the app seems to show "stale" results
+while testing, restart the Streamlit process (caches are in-memory) or use
+`.clear()` on the relevant cached function.
+
+### If the scraper breaks
+
+`scraper.py` works by reading 8sidor.se's HTML structure (CSS selectors like
+`article a[href]`, `h2 a[href]`). **8 Sidor is a third-party website and can
+change its page layout at any time**, which may break `fetch_article_links()`
+or `fetch_article_content()`. If articles stop showing up or text/images look
+wrong:
+
+1. Open the affected page in a browser and inspect its current HTML
+   structure (dev tools → "Inspect element").
+2. Update the CSS selectors / filtering rules in `scraper.py` to match the
+   new structure.
+3. Keep requests polite: the `HEADERS` dict sets a browser-like
+   `User-Agent`, and `limit`/timeouts keep requests bounded — don't remove
+   these when editing.
+
+### Keeping the dictionary (`folkets_sv_en.xml`) fresh
+
+This file is downloaded once from KTH's public Folkets lexikon server and
+then reused forever (since `nlp_engine.py` only re-downloads it if the file
+is missing). If you want to refresh it with the latest dictionary data,
+simply delete `folkets_sv_en.xml` and restart the app — it will be
+re-downloaded automatically. Because the file is fairly large (~15 MB), avoid
+committing frequent re-downloads to git unless the dictionary content has
+meaningfully changed.
+
+### Updating dependencies
+
+```powershell
+pip install --upgrade -r requirements.txt
+```
+
+After upgrading `spacy`, you may also need to re-download the Swedish model
+so its version matches the new spaCy version:
+
+```powershell
+python -m spacy download sv_core_news_md
+```
+
+Always re-run the app manually afterward and click a few words in different
+articles to confirm lookups and grammar analysis still work as expected —
+there is currently no automated test suite for this project (see below).
+
+### Housekeeping / `.gitignore`
+
+This repository currently has compiled `__pycache__/*.pyc` files committed
+to git (including stale ones left over from files that no longer exist,
+like `db.py`/`exporter.py`). These files are machine- and version-specific
+and shouldn't be tracked. It's recommended to:
+
+1. Add a `.gitignore` containing at least:
+   ```
+   __pycache__/
+   *.pyc
+   .venv/
+   ```
+2. Stop tracking the existing cache files:
+   ```powershell
+   git rm -r --cached __pycache__ reader_component/__pycache__
+   git commit -m "Stop tracking __pycache__"
+   ```
+
+### No automated tests yet
+
+There is currently no test suite. If you add new features (especially to
+`scraper.py`'s HTML parsing or `nlp_engine.py`'s suffix-stripping/lemma
+logic), consider adding small unit tests around those pure functions (e.g.
+`_candidate_lemmas()`) using sample HTML/text fixtures, so future HTML or
+grammar-rule changes are easier to verify.
+
+### Deploying (e.g. Streamlit Community Cloud)
+
+The app is compatible with Streamlit Community Cloud. Keep in mind:
+
+- The **first load** after a deploy/restart will be slower, since the app
+  needs to download the spaCy model and the dictionary XML if they aren't
+  already cached/present.
+- Outbound internet access is required at runtime (for scraping 8sidor.se,
+  downloading the spaCy model/dictionary on first run, and the Wiktionary
+  fallback).
+
+## 6. Data sources & attribution
+
+- **Article content**: scraped from [8sidor.se](https://8sidor.se), an
+  easy-to-read Swedish news service. This app is not affiliated with 8 Sidor;
+  it links back to the original article URL as its source. Please respect
+  their site and avoid aggressive/high-frequency scraping.
+- **Dictionary data**: [Folkets lexikon](https://folkets-lexikon.csc.kth.se/)
+  (Swedish-English dictionary maintained by KTH), downloaded as a public XML
+  export.
+- **Fallback definitions**: [Swedish Wiktionary](https://sv.wiktionary.org)
+  via its public REST API, used only when a word isn't found in the local
+  dictionary.
+
+## 7. Known limitations
+
+- Scraping an external website means the app can break whenever 8sidor.se
+  changes its page structure (see [Maintaining the project](#5-maintaining-the-project)).
+- Swedish base-form guessing uses a hand-written suffix-stripping heuristic
+  (`_candidate_lemmas`) in addition to spaCy's lemmatizer; it's a best-effort
+  approach and won't always find the "textbook correct" base form for
+  irregular words.
+- If spaCy's full Swedish model can't be downloaded (e.g. no internet on
+  first run), the app falls back to a minimal blank pipeline with much
+  weaker grammar analysis.
+- No automated tests currently exist.
+
+## 8. License
+
+No license file is currently included in this repository. If you intend to
+share or distribute this project publicly, consider adding a `LICENSE` file
+that states the terms under which others may use, modify, or redistribute
+the code.

@@ -1,32 +1,55 @@
+# scraper.py
+# ----------
+# This file is responsible for getting news content from the 8sidor.se
+# website. "Web scraping" means downloading a web page's HTML and then
+# picking out the pieces of information we care about (titles, links,
+# paragraphs, images) - the website doesn't provide this data as a tidy API,
+# so we have to read its HTML structure ourselves.
+
 import re
-from urllib.parse import urljoin
-import requests
-from bs4 import BeautifulSoup
+from urllib.parse import urljoin  # Combines a base URL with a relative link to build a full, absolute URL.
+import requests  # Used to download web pages over HTTP.
+from bs4 import BeautifulSoup  # Used to parse HTML and search through it easily.
 
 BASE_URL = "https://8sidor.se"
+# Websites sometimes block requests that don't look like they come from a
+# real web browser. Sending a realistic "User-Agent" header reduces the
+# chance of being blocked.
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (X11; Ubuntu; Linux x86_64; rv:131.0) Gecko/20100101 Firefox/131.0"
 }
 
 
 def fetch_article_links(category: str = "sverige", limit: int = 12) -> list[dict]:
+    """Download a category page (e.g. 'Sverige') and extract a list of
+    article headlines + links from it."""
+    # Turn the category name into a URL-friendly "slug", e.g. "Din vardag" -> "din-vardag".
     slug = category.lower().replace(" ", "-").replace("ä", "a").replace("ö", "o").replace("å", "a")
     url = f"{BASE_URL}/kategori/{slug}/"
     resp = requests.get(url, headers=HEADERS, timeout=12)
-    resp.raise_for_status()
+    resp.raise_for_status()  # Raises an error if the page failed to load (e.g. 404 or 500), stopping here instead of continuing with bad data.
     soup = BeautifulSoup(resp.text, "html.parser")
 
     articles = []
-    seen = set()
+    seen = set()  # Keeps track of URLs we've already added, so we don't list the same article twice.
 
+    # Look for links that are likely to be article headlines: links inside
+    # <article> tags, or inside <h2>/<h3> heading tags.
     for a in soup.select("article a[href], h2 a[href], h3 a[href]"):
         raw_href = a["href"]
+        # Skip links that just jump to the comments section of an article.
         if "#comment" in raw_href.lower() or "#respond" in raw_href.lower():
             continue
 
+        # Convert a possibly-relative link (e.g. "/2024/05/some-article/")
+        # into a full URL, and drop any "#fragment" part at the end.
         href = urljoin(BASE_URL, raw_href).split("#")[0]
         title = a.get_text(" ", strip=True)
 
+        # Only keep this link if it looks like a genuine dated article page
+        # (8sidor.se article URLs contain a year/month, e.g. "/2024/05/"),
+        # we haven't already added it, the title isn't suspiciously short,
+        # and it's not just a "comments" link.
         if (
             re.search(r"/20\d{2}/\d{2}/", href)
             and href not in seen
@@ -36,23 +59,31 @@ def fetch_article_links(category: str = "sverige", limit: int = 12) -> list[dict
             seen.add(href)
             articles.append({"title": title, "url": href})
         if len(articles) >= limit:
-            break
+            break  # Stop once we've collected enough articles.
 
     return articles
 
 
 def fetch_article_content(url: str) -> dict:
+    """Download a single article page and extract its title, paragraphs, and
+    a representative image."""
     resp = requests.get(url, headers=HEADERS, timeout=12)
     resp.raise_for_status()
     soup = BeautifulSoup(resp.text, "html.parser")
 
+    # The article's main heading is normally the only <h1> on the page.
     title_el = soup.find("h1")
     title = title_el.get_text(" ", strip=True) if title_el else "Utan rubrik"
 
+    # Prefer looking inside the <article> or <main> tag if present (more
+    # precise), otherwise fall back to searching the whole page.
     article_body = soup.find("article") or soup.find("main") or soup
     paragraphs = []
     for p in article_body.find_all("p"):
         text = p.get_text(" ", strip=True)
+        # Filter out short snippets and known boilerplate text (comment
+        # counts, "listen to this text" links, newsletter prompts, cookie
+        # notices) that aren't actually part of the article body.
         if len(text) > 20 and not any(
             skip in text.lower()
             for skip in ["kommentarer", "lyssna på texten", "prenumerera", "cookie"]
@@ -63,16 +94,22 @@ def fetch_article_content(url: str) -> dict:
     image_url = None
     for img in article_body.find_all("img"):
         if img.get("srcset"):
+            # "srcset" lists multiple image sizes for responsive loading; we
+            # assume the last one listed is the largest/highest quality.
             candidates = [s.strip().split(" ")[0] for s in img["srcset"].split(",") if s.strip()]
             if candidates:
                 image_url = urljoin(BASE_URL, candidates[-1])
                 break
         src = img.get("src") or img.get("data-src")
+        # Skip tiny decorative images like logos, icons, and avatars - we
+        # only want a real photo to use as the article's hero image.
         if src and not any(skip in src.lower() for skip in ["logo", "icon", "avatar", ".svg"]):
             image_url = urljoin(BASE_URL, src)
             break
 
     if not image_url:
+        # No usable <img> tag found in the body - try the page's Open Graph
+        # image meta tag instead (commonly used for social-media link previews).
         og_image = soup.find("meta", property="og:image")
         if og_image and og_image.get("content"):
             image_url = urljoin(BASE_URL, og_image["content"])
