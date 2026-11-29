@@ -103,9 +103,11 @@ reading or changing the code.
 
 - **Python 3.10+** (the project has been run with Python 3.13; anything
   reasonably recent should work).
-- An internet connection the **first time** you run the app, because it needs to:
-  - download the spaCy Swedish language model (`sv_core_news_md`), and
-  - download `folkets_sv_en.xml` if it isn't already present.
+- An internet connection **when installing dependencies** (`pip install -r
+  requirements.txt` downloads the Swedish spaCy model directly, since it's
+  listed in `requirements.txt` as a pip-installable wheel - see
+  [Prerequisites](#prerequisites)) and the **first time** you run the app
+  (to download `folkets_sv_en.xml` if it isn't already present).
 - `pip` for installing dependencies.
 
 ### Installation
@@ -119,13 +121,9 @@ cd nyhetslasstudio
 python -m venv .venv
 .venv\Scripts\Activate.ps1
 
-# 3. Install the Python dependencies
+# 3. Install the Python dependencies (this also installs the Swedish spaCy
+#    model directly, since it's listed in requirements.txt as a pip wheel)
 pip install -r requirements.txt
-
-# 4. (Optional but recommended) pre-download the Swedish spaCy model
-#    so the very first page load isn't slow. If you skip this, the app
-#    will try to download it automatically the first time it's needed.
-python -m spacy download sv_core_news_md
 ```
 
 ### Running the app
@@ -261,12 +259,11 @@ word-by-word lookup above it is unaffected either way).
 pip install --upgrade -r requirements.txt
 ```
 
-After upgrading `spacy`, you may also need to re-download the Swedish model
-so its version matches the new spaCy version:
-
-```powershell
-python -m spacy download sv_core_news_md
-```
+After upgrading `spacy`, you may also need to bump the Swedish model's
+version pinned in `requirements.txt` (the
+`sv_core_news_md-X.Y.Z-py3-none-any.whl` line) so it matches the new
+spaCy version - check [the model's release list](https://github.com/explosion/spacy-models/releases?q=sv_core_news_md)
+for a compatible version.
 
 Always re-run the app manually afterward and click a few words in different
 articles to confirm lookups and grammar analysis still work as expected —
@@ -303,13 +300,26 @@ fixtures, so future HTML or grammar-rule changes are easier to verify.
 
 The app is compatible with Streamlit Community Cloud. Keep in mind:
 
-- The **first load** after a deploy/restart will be slower, since the app
-  needs to download the spaCy model and the dictionary XML if they aren't
-  already cached/present.
+- The Swedish spaCy model is installed during the normal `pip install -r
+  requirements.txt` build step (it's listed there as a direct wheel URL),
+  **not** downloaded at runtime - this matters because installing packages
+  at runtime, inside the already-running app, is unreliable on managed
+  platforms like Streamlit Community Cloud and can silently fail. If it
+  ever does fail there (or on another host), `nlp_engine.load_nlp()` falls
+  back to a tagger-less blank pipeline and - since it's wrapped in
+  `@st.cache_resource` - gets stuck returning that fallback for the entire
+  lifetime of that process (symptom: "Ordklass" always shows "Ord" no
+  matter which word you click). If you ever see that again after a deploy,
+  check the deployment's build logs for an error installing
+  `sv-core-news-md`, and use the platform's "reboot"/restart action after
+  fixing it - just pushing new code isn't enough to clear that in-memory
+  cache.
+- The **first load** after a deploy/restart will still be slower, since the
+  app needs to download the dictionary XML (`folkets_sv_en.xml`) if it
+  isn't already cached/present.
 - Outbound internet access is required at runtime (for scraping 8sidor.se,
-  omni.se, and aftonbladet.se, downloading the spaCy model/dictionary on
-  first run, the Wiktionary fallback, and the MyMemory contextual
-  translation).
+  omni.se, and aftonbladet.se, downloading the dictionary XML on first run,
+  the Wiktionary fallback, and the MyMemory contextual translation).
 
 ## 6. Data sources & attribution
 
