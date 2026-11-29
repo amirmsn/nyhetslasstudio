@@ -9,3 +9,11 @@ beautifulsoup4>=4.12.0   # Used to parse/search HTML (scraping the news site, cl
 spacy>=3.7.0             # NLP library used to analyze Swedish grammar (word types, base forms, sentences).
 pandas>=2.2.0            # General-purpose data handling library (available for use if/when needed).
 deep-translator>=1.11.4  # Library for translating text between languages (available for use if/when needed).
+
+# Windows-only: makes Python trust the same root certificates as Windows
+# itself (instead of only the public CAs bundled in `certifi`). This fixes
+# "CERTIFICATE_VERIFY_FAILED: unable to get local issuer certificate" errors
+# that happen on corporate networks with TLS-inspecting proxies (e.g. on a
+# managed Hitachi Energy laptop), where Windows trusts the corporate root CA
+# but `certifi` doesn't. Not needed (and skipped) on Streamlit Cloud/Linux.
+pip-system-certs>=4.0; sys_platform == "win32"
