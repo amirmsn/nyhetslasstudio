@@ -24,7 +24,7 @@
 # multiple sub-feeds, etc.) that isn't a good fit for this kind of scraping,
 # so they're intentionally left out of CATEGORIES below.
 
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlparse, parse_qs
 import requests
 from bs4 import BeautifulSoup
 
@@ -69,6 +69,30 @@ _BOILERPLATE_SNIPPETS = (
 )
 
 
+def _is_non_article_link(href: str) -> bool:
+    """Teaser links on a section page don't all lead to a normal text
+    article. A few point to content types that don't use the standard
+    article template at all, so `fetch_article_content()` would come back
+    with no title and/or no body text for them:
+      - video clips, which live on the separate `tv.aftonbladet.se` site
+        and are a video player page, not an article;
+      - podcast episodes (`/podcasts/episode/...`), likewise just a player;
+      - individual entries of a running live blog ("Liverapport"), linked
+        with a `?pinnedEntry=...` query string - the entry's text is
+        loaded dynamically and isn't present in the static HTML we fetch.
+    We filter these out here (instead of showing a broken "Utan rubrik"
+    article with no text) rather than during content fetching, so we don't
+    waste a pick on an article the user can't actually read."""
+    parsed = urlparse(href)
+    if parsed.netloc != "www.aftonbladet.se":
+        return True
+    if parsed.path.startswith("/podcasts/"):
+        return True
+    if "pinnedEntry" in parse_qs(parsed.query):
+        return True
+    return False
+
+
 def _clean_paragraphs(container) -> list[str]:
     """Pull out the real body text paragraphs from an HTML container,
     filtering out short snippets and known boilerplate."""
@@ -100,6 +124,9 @@ def fetch_article_links(category: str = "nyheter", limit: int = 12) -> list[dict
             continue
 
         href = urljoin(BASE_URL, a["href"]).split("#")[0]
+        if _is_non_article_link(href):
+            continue
+
         # The data-track-name attribute (added by Aftonbladet for their own
         # analytics tracking) conveniently always contains the exact
         # headline text, which saves us from having to dig through
@@ -129,11 +156,20 @@ def fetch_article_content(url: str) -> dict:
 
     # Aftonbladet's standard news-article template marks the article text
     # with the schema.org `itemprop="articleBody"` attribute. Some other
-    # content (e.g. opinion pieces, list-style articles) doesn't use that
-    # template, so we fall back to the <article> tag (or the whole page) -
-    # either way, the same boilerplate filtering applies.
-    body = soup.find(attrs={"itemprop": "articleBody"}) or soup.find("article") or soup
-    paragraphs = _clean_paragraphs(body)
+    # content (e.g. opinion pieces, list-style articles, reader polls) does
+    # use that attribute on the page but leaves it empty (the actual lead
+    # paragraph sits outside of it, e.g. next to an interactive widget), so
+    # picking the first container that merely *exists* isn't enough - we
+    # walk the containers from most to least specific and keep the first
+    # one that actually yields real paragraphs, falling back to the
+    # <article> tag and finally the whole page.
+    paragraphs = []
+    for container in (soup.find(attrs={"itemprop": "articleBody"}), soup.find("article"), soup):
+        if container is None:
+            continue
+        paragraphs = _clean_paragraphs(container)
+        if paragraphs:
+            break
 
     # Locate the article's main photo. Aftonbladet, like the other two
     # sources, offers several resolutions via "srcset" - we pick the last
