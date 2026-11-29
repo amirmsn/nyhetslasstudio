@@ -107,17 +107,36 @@ def cached_article_aftonbladet(url: str):
 
 # @st.dialog creates a popup/modal window. This function builds the popup that
 # shows up after the user clicks a word in the article, explaining its meaning.
-@st.dialog("📖 Ordförklaring (Lexin)")
+@st.dialog("📖 Ordförklaring")
 def show_word_popup(word_info: dict):
-    """Display the word, its base form (lemma), word type, meaning, and an example sentence."""
+    """Display the word, its base form (lemma), word type, dictionary meaning,
+    a contextual translation, and an example sentence."""
     st.markdown(f"### {word_info['surface_form']}")
     st.caption(f"Grundform: **{word_info['lemma']}** · Ordklass: *{word_info['pos']}*")
 
+    st.markdown("**📘 Ordboksförklaring (Lexin / Folkets lexikon)**")
     st.info(word_info["meaning"])
     if word_info.get("lexin_url"):
         st.markdown(f"[🔗 Öppna fullständig post i Lexin]({word_info['lexin_url']})")
 
     st.markdown(f"**Exempelmening:**\n> *“{word_info['sentence']}”*")
+
+    # The dictionary lookup above only ever gives a word's generic base-form
+    # meaning. This section instead shows a machine translation of the whole
+    # sentence, which captures how the word is actually used *here* (e.g.
+    # "dödades" -> "were killed", not just "die"/"kill") - a useful
+    # complement when the dictionary entry doesn't quite fit the context.
+    context_translation = word_info.get("context_translation") or {}
+    if context_translation.get("sentence_en"):
+        st.divider()
+        st.markdown("**🌐 Kontextöversättning (maskinöversättning av meningen)**")
+        st.write(f"🇸🇪 {word_info['sentence']}")
+        st.write(f"🇬🇧 {context_translation['sentence_en']}")
+        if context_translation.get("word_en"):
+            st.caption(
+                f"”{word_info['surface_form']}” i just denna mening ≈ "
+                f"**{context_translation['word_en']}**"
+            )
 
 
 # --- Sidebar ---

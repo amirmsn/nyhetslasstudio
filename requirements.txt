@@ -8,7 +8,7 @@ requests>=2.32.0         # Used to download web pages and call web APIs (news si
 beautifulsoup4>=4.12.0   # Used to parse/search HTML (scraping the news site, cleaning Wiktionary text).
 spacy>=3.7.0             # NLP library used to analyze Swedish grammar (word types, base forms, sentences).
 pandas>=2.2.0            # General-purpose data handling library (available for use if/when needed).
-deep-translator>=1.11.4  # Library for translating text between languages (available for use if/when needed).
+deep-translator>=1.11.4  # Translates whole sentences (MyMemory backend) for the word popup's contextual translation.
 
 # Windows-only: makes Python trust the same root certificates as Windows
 # itself (instead of only the public CAs bundled in `certifi`). This fixes

@@ -31,7 +31,14 @@ sentence.
    Swedish grammar) to guess its dictionary base form and word type, then
    looks up its meaning in a local Swedish-English dictionary file, falling
    back to the Swedish Wiktionary online if the word isn't found locally.
-6. The meaning is shown in a popup dialog.
+   In parallel, it also translates the *whole sentence* the word appeared in
+   (via machine translation) to show the word's meaning **in that specific
+   context** - a dictionary only ever lists a word's generic base-form
+   meaning(s), so this catches cases (inflected forms, idioms, multi-word
+   phrases) where the dictionary entry doesn't quite match how the word is
+   actually used in the article.
+6. The meaning is shown in a popup dialog, with the dictionary lookup and
+   the contextual translation displayed side by side.
 
 ## 2. How the pieces fit together
 
@@ -59,7 +66,9 @@ app.py ──┬──► scraper.py ──────────────�
           │
           ├──► spaCy ("sv_core_news_md" model) — guesses word base form & type
           ├──► folkets_sv_en.xml — local Swedish→English dictionary (primary source)
-          └──► sv.wiktionary.org API — online fallback if word isn't in the XML
+          ├──► sv.wiktionary.org API — online fallback if word isn't in the XML
+          └──► MyMemory (via deep-translator) — whole-sentence machine
+                 translation, for the word's meaning *in context*
 ```
 
 All three scraper modules return the exact same shape of data (a dict with
@@ -80,7 +89,7 @@ reading or changing the code.
 | [`scraper.py`](./scraper.py) | All web-scraping logic for **8sidor.se**: `fetch_article_links()` gets the headline list for a category, `fetch_article_content()` gets one article's title, paragraphs, and image. Uses `requests` + `BeautifulSoup`. |
 | [`omni_scraper.py`](./omni_scraper.py) | All web-scraping logic for **omni.se** (the same two functions as `scraper.py`, so `app.py` can treat all sources interchangeably). Also defines `CATEGORIES`, the mapping from Swedish category labels to Omni's URL slugs. |
 | [`aftonbladet_scraper.py`](./aftonbladet_scraper.py) | All web-scraping logic for **aftonbladet.se** (the same two functions as `scraper.py`/`omni_scraper.py`). Also defines `CATEGORIES` (only the sections with a simple, consistent headline-list template: Nyheter, Senaste nytt, Kultur, Ledare, Min ekonomi, Debatt) and skips paywalled "Aftonbladet Plus" articles. |
-| [`nlp_engine.py`](./nlp_engine.py) | The "dictionary brain". Loads the spaCy Swedish model (`load_nlp`), loads/parses the local dictionary XML into a fast lookup index (`load_lexicon_index`), guesses possible base forms for inflected Swedish words (`_candidate_lemmas`), queries Swedish Wiktionary as a fallback (`_lookup_sv_wiktionary`), and ties it all together in `lookup_selection()`, which `app.py` calls whenever a word is clicked. Source-agnostic: it works the same way for 8 Sidor, Omni, and Aftonbladet text. |
+| [`nlp_engine.py`](./nlp_engine.py) | The "dictionary brain". Loads the spaCy Swedish model (`load_nlp`), loads/parses the local dictionary XML into a fast lookup index (`load_lexicon_index`), guesses possible base forms for inflected Swedish words (`_candidate_lemmas`), queries Swedish Wiktionary as a fallback (`_lookup_sv_wiktionary`), translates the clicked word's whole sentence into English for a *contextual* translation (`_translate_in_context`, via MyMemory/`deep-translator`), and ties it all together in `lookup_selection()`, which `app.py` calls whenever a word is clicked. Source-agnostic: it works the same way for 8 Sidor, Omni, and Aftonbladet text. |
 | [`reader_component/__init__.py`](./reader_component/__init__.py) | Registers the custom front-end widget (`article_reader`) as a reusable Streamlit component backed by `index.html`. |
 | [`reader_component/index.html`](./reader_component/index.html) | The actual front-end code (HTML/CSS/JS) for the clickable article text. Wraps each word in a `<span>`, listens for clicks, and sends the clicked word back to Python via Streamlit's `postMessage` protocol. Also auto-resizes its iframe height and adapts to Streamlit's light/dark theme. |
 | [`folkets_sv_en.xml`](./folkets_sv_en.xml) | A local copy of the **Folkets lexikon** Swedish-English dictionary (from KTH). This is the primary source of word definitions. If missing, `nlp_engine.py` automatically re-downloads it on first run. ⚠️ This file is large (~15 MB) — see [Maintenance](#5-maintaining-the-project) below. |
@@ -139,8 +148,13 @@ click any underlined word to see its meaning.
 - **"Uppdatera rubriker"** button — clears the cached headline list and
   re-downloads the latest headlines for the selected source/category.
 - Clicking a word opens a popup showing: the clicked word, its base
-  (dictionary) form, its word type, an explanation, a link to look it up
-  directly on Lexin, and an example sentence from the article.
+  (dictionary) form, its word type, a dictionary explanation with a link to
+  look it up directly on Lexin, an example sentence from the article, **and**
+  a contextual translation section showing the example sentence translated
+  into English plus the clicked word/phrase's meaning *as used in that
+  sentence* - useful when the dictionary's generic definition doesn't quite
+  match how the word is actually used (e.g. inflected verb forms, idioms, or
+  multi-word phrases the dictionary doesn't have an entry for at all).
 
 ## 5. Maintaining the project
 
@@ -160,8 +174,10 @@ the same pattern:
 - `@st.cache_resource` on `load_nlp()` and `load_lexicon_index()` in
   `nlp_engine.py` — the NLP model and dictionary index are loaded once and
   reused for the lifetime of the running app (they're expensive to rebuild).
-- `@st.cache_data(ttl=86400, ...)` on `_lookup_sv_wiktionary()` — individual
-  Wiktionary lookups are cached for 24 hours to avoid hammering their API.
+- `@st.cache_data(ttl=86400, ...)` on `_lookup_sv_wiktionary()` and
+  `_translate_in_context()` — individual Wiktionary lookups and contextual
+  (MyMemory) translations are each cached for 24 hours to avoid hammering
+  those external APIs.
 
 If you change scraping/NLP logic and the app seems to show "stale" results
 while testing, restart the Streamlit process (caches are in-memory) or use
@@ -213,6 +229,31 @@ simply delete `folkets_sv_en.xml` and restart the app — it will be
 re-downloaded automatically. Because the file is fairly large (~15 MB), avoid
 committing frequent re-downloads to git unless the dictionary content has
 meaningfully changed.
+
+### Contextual translation (MyMemory)
+
+`nlp_engine._translate_in_context()` provides the word popup's "contextual
+translation" section by sending the clicked word's whole sentence to
+[MyMemory](https://mymemory.translated.net/) (via the `deep-translator`
+library) and translating it into English. To also pinpoint which part of the
+translated sentence corresponds to the clicked word/phrase specifically, it
+wraps the word in `[[` `]]` markers before translating and looks for the
+same markers in the English result - MyMemory reliably leaves bracket-like
+punctuation untouched, so whatever ends up between the markers is the
+word's translation *in that context*. If the markers get lost (or the word
+isn't found verbatim in the sentence), it falls back to two separate,
+non-contextual translations instead of showing nothing.
+
+We deliberately use MyMemory rather than Google Translate: `deep-translator`'s
+`GoogleTranslator` works by scraping translate.google.com (there's no
+official free API), and in testing it was reliably blocked with a
+"TooManyRequests" error on this project's corporate network (likely because
+the shared outbound IP had already been flagged). MyMemory is a free,
+officially-provided translation-memory API with no such issue, though it
+does have its own daily character quota for anonymous use - if that's
+exceeded, `_translate_in_context()` returns an empty result and the popup
+simply omits the contextual translation section (the Lexin/Folkets
+word-by-word lookup above it is unaffected either way).
 
 ### Updating dependencies
 
@@ -267,7 +308,8 @@ The app is compatible with Streamlit Community Cloud. Keep in mind:
   already cached/present.
 - Outbound internet access is required at runtime (for scraping 8sidor.se,
   omni.se, and aftonbladet.se, downloading the spaCy model/dictionary on
-  first run, and the Wiktionary fallback).
+  first run, the Wiktionary fallback, and the MyMemory contextual
+  translation).
 
 ## 6. Data sources & attribution
 
@@ -287,11 +329,22 @@ The app is compatible with Streamlit Community Cloud. Keep in mind:
 - **Fallback definitions**: [Swedish Wiktionary](https://sv.wiktionary.org)
   via its public REST API, used only when a word isn't found in the local
   dictionary.
+- **Contextual translation**: [MyMemory](https://mymemory.translated.net/)
+  (via the `deep-translator` library), used to translate each clicked
+  word's sentence into English for the popup's "contextual translation"
+  section.
 
 ## 7. Known limitations
 
 - Scraping external websites means the app can break whenever 8sidor.se,
   omni.se, or aftonbladet.se changes its page structure (see [Maintaining the project](#5-maintaining-the-project)).
+- The Lexin/Folkets dictionary lookup only ever returns a word's generic
+  base-form meaning(s), so it can miss context (inflected forms, idioms, or
+  phrases it has no entry for at all). The contextual translation section
+  (see [Contextual translation (MyMemory)](#contextual-translation-mymemory))
+  is meant to cover that gap, but it's still a machine translation - treat it
+  as a helpful hint rather than an authoritative definition, and prefer the
+  dictionary entry when the two seem to disagree.
 - Omni marks subscriber-only articles with an "Omni Mer" label; `omni_scraper.py`
   filters those out of the headline list since their full text isn't
   readable anyway. If Omni changes that label's wording, premium articles

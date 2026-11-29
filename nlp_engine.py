@@ -9,6 +9,13 @@
 #   3. What the word actually means, by searching a Swedish-English
 #      dictionary file, and falling back to Swedish Wiktionary online if the
 #      word isn't found locally.
+#   4. What the word means *in this specific sentence*, via a machine
+#      translation of the whole sentence (see `_translate_in_context()`).
+#      This is a deliberate complement to (3): a dictionary only ever lists
+#      a word's generic base-form meaning(s), so it can't tell you that, say,
+#      "dödades" here specifically means "were killed" rather than just
+#      "die"/"kill". Both are shown to the user side by side - the
+#      word-by-word Lexin/Folkets lookup is never replaced, only extended.
 #
 # "NLP" stands for Natural Language Processing - techniques for getting a
 # computer to understand human language. Here we use a library called spaCy
@@ -25,6 +32,7 @@ import requests  # Used to call the Wiktionary web API.
 import spacy  # The NLP library that understands Swedish grammar (word types, base forms, sentences).
 import streamlit as st
 from bs4 import BeautifulSoup  # Used to strip HTML tags out of Wiktionary's definition text.
+from deep_translator import MyMemoryTranslator  # Free machine-translation service, used for contextual translation.
 
 # Translates spaCy's English grammar labels (like "NOUN") into Swedish labels
 # that are shown to the user (like "Substantiv").
@@ -236,6 +244,63 @@ def _lookup_sv_wiktionary(term: str) -> str:
     return ""
 
 
+_CONTEXT_SOURCE_LANG = "sv-SE"
+_CONTEXT_TARGET_LANG = "en-GB"
+# Rare marker characters wrapped around the clicked word before sending the
+# *whole sentence* for translation. MyMemory's translation engine reliably
+# leaves bracket-like punctuation untouched, so after translating we can
+# search the English output for the same markers and read off whichever
+# word(s) ended up between them - giving us the word's translation *as used
+# in this sentence* (e.g. "dödades" -> "were killed") instead of a
+# context-free, word-in-isolation translation.
+_MARK_OPEN = "[["
+_MARK_CLOSE = "]]"
+
+
+@st.cache_data(ttl=86400, show_spinner=False)  # Cache each (word, sentence) translation for 24 hours.
+def _translate_in_context(word: str, sentence: str) -> dict:
+    """Translates the whole sentence into English via MyMemory (a free
+    translation-memory service - no API key needed), which captures the
+    clicked word's *contextual* meaning. This complements (doesn't replace)
+    the word-by-word Lexin/Folkets lookup above, which only ever returns a
+    word's generic, context-free dictionary form(s). Returns an empty dict
+    if no translation is available (offline, daily quota exceeded, etc.) so
+    the popup can simply skip this section."""
+    try:
+        translator = MyMemoryTranslator(source=_CONTEXT_SOURCE_LANG, target=_CONTEXT_TARGET_LANG)
+    except Exception:
+        return {}
+
+    idx = sentence.lower().find(word.lower())
+    if idx != -1:
+        marked_sentence = (
+            sentence[:idx] + _MARK_OPEN + sentence[idx : idx + len(word)] + _MARK_CLOSE + sentence[idx + len(word) :]
+        )
+        try:
+            translated = translator.translate(marked_sentence)
+        except Exception:
+            translated = None
+        if translated and _MARK_OPEN in translated and _MARK_CLOSE in translated:
+            start = translated.index(_MARK_OPEN) + len(_MARK_OPEN)
+            end = translated.index(_MARK_CLOSE, start)
+            word_en = translated[start:end].strip()
+            sentence_en = translated.replace(_MARK_OPEN, "").replace(_MARK_CLOSE, "")
+            return {"sentence_en": sentence_en, "word_en": word_en}
+
+    # The markers got lost in translation (or the word wasn't found verbatim
+    # in the sentence, e.g. due to capitalization) - fall back to two
+    # separate, context-free translations rather than showing nothing.
+    try:
+        sentence_en = translator.translate(sentence) or ""
+    except Exception:
+        sentence_en = ""
+    try:
+        word_en = translator.translate(word) or ""
+    except Exception:
+        word_en = ""
+    return {"sentence_en": sentence_en, "word_en": word_en} if (sentence_en or word_en) else {}
+
+
 def lookup_lexin(surface_form: str, lemma: str) -> tuple[str, str, str]:
     """Returns (explanation, resolved_lemma, direct_lexin_url)."""
     index = load_lexicon_index()
@@ -301,6 +366,7 @@ def lookup_selection(selected_text: str, paragraph: str) -> dict:
             break
 
     explanation, resolved_lemma, lexin_url = lookup_lexin(clean_sel.lower(), initial_lemma)
+    context_translation = _translate_in_context(clean_sel, matching_sentence)
 
     # Package everything together in a dictionary for app.py to display.
     return {
@@ -310,4 +376,5 @@ def lookup_selection(selected_text: str, paragraph: str) -> dict:
         "meaning": explanation,
         "lexin_url": lexin_url,
         "sentence": matching_sentence,
+        "context_translation": context_translation,
     }
