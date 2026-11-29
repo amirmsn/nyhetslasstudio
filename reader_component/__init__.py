@@ -5,5 +5,5 @@ _COMPONENT_DIR = Path(__file__).resolve().parent
 _article_reader = components.declare_component("article_reader", path=str(_COMPONENT_DIR))
 
 
-def article_reader(paragraphs: list[str], saved_words: list[str], key: str = None):
-    return _article_reader(paragraphs=paragraphs, saved_words=saved_words, key=key, default=None)
+def article_reader(paragraphs: list[str], key: str = None):
+    return _article_reader(paragraphs=paragraphs, key=key, default=None)

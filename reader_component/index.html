@@ -49,14 +49,6 @@
       background-color: rgba(250, 204, 21, 0.28);
       border-bottom: 1px solid #facc15;
     }
-    .word-token.saved-word {
-      border-bottom: 2px dashed #38bdf8;
-      padding-bottom: 1px;
-    }
-    .word-token.saved-word:hover, .word-token.saved-word:active {
-      background-color: rgba(56, 189, 248, 0.22);
-      border-bottom: 2px solid #38bdf8;
-    }
     .hint {
       font-size: 0.85rem;
       opacity: 0.75;
@@ -99,23 +91,23 @@
         .replace(/"/g, "&quot;");
     }
 
-    function renderInteractiveParagraph(paragraph, savedSet) {
+    function renderInteractiveParagraph(paragraph) {
       const tokens = paragraph.split(/([A-Za-zÅÄÖåäöÉéÜü]+(?:[-'][A-Za-zÅÄÖåäöÉéÜü]+)*)/g);
       return tokens
         .map(part => {
           if (!part) return "";
           if (/^[A-Za-zÅÄÖåäöÉéÜü]/.test(part)) {
-            const isSaved = savedSet.has(part.toLowerCase());
-            const cls = isSaved ? "word-token saved-word" : "word-token";
-            return `<span class="${cls}" role="button" tabindex="0" data-word="${escapeHtml(part)}">${escapeHtml(part)}</span>`;
+            return `<span class="word-token" role="button" tabindex="0" data-word="${escapeHtml(part)}">${escapeHtml(part)}</span>`;
           }
           return escapeHtml(part);
         })
         .join("");
     }
 
-    function triggerWordLookup(tokenEl) {
+    document.getElementById("article-container").addEventListener("click", (event) => {
+      const tokenEl = event.target.closest(".word-token");
       if (!tokenEl) return;
+
       const clickedWord = tokenEl.getAttribute("data-word") || tokenEl.innerText.trim();
       const pEl = tokenEl.closest("p");
       const paragraphText = pEl ? pEl.innerText.trim() : clickedWord;
@@ -127,13 +119,6 @@
       };
 
       sendToStreamlit("streamlit:setComponentValue", { value: payload });
-    }
-
-    document.getElementById("article-container").addEventListener("click", (event) => {
-      const tokenEl = event.target.closest(".word-token");
-      if (tokenEl) {
-        triggerWordLookup(tokenEl);
-      }
     });
 
     let lastRenderedSignature = "";
@@ -141,24 +126,19 @@
     window.addEventListener("message", (event) => {
       if (event.data.type !== "streamlit:render") return;
 
-      // Sync text color directly with Streamlit's active theme (fixes invisible text on mobile)
       if (event.data.theme && event.data.theme.textColor) {
         document.documentElement.style.setProperty("--text-color", event.data.theme.textColor);
       }
 
       const args = event.data.args || {};
       const paragraphs = args.paragraphs || [];
-      const savedWords = args.saved_words || [];
 
-      const signature = JSON.stringify({ paragraphs, savedWords });
+      const signature = JSON.stringify(paragraphs);
       if (signature !== lastRenderedSignature) {
         lastRenderedSignature = signature;
-        const savedSet = new Set(
-          savedWords.filter(w => w && w.length > 0).map(w => w.toLowerCase())
-        );
         const container = document.getElementById("article-container");
         container.innerHTML = paragraphs
-          .map(p => `<p>${renderInteractiveParagraph(p, savedSet)}</p>`)
+          .map(p => `<p>${renderInteractiveParagraph(p)}</p>`)
           .join("");
         requestAnimationFrame(setFrameHeight);
       }
