@@ -199,14 +199,15 @@ def _render_card_html(
     if summary:
         lines.append(html.escape(summary))
 
-    safe_url = html.escape(url, quote=True)
-    link_parts = [f'🔗 <a href="{safe_url}">Läs på 8 Sidor</a>']
     if app_url:
         base = app_url.rstrip("/")
         query = urlencode({"src": "8sidor", "cat": "Start", "url": url})
         safe_app_url = html.escape(f"{base}/?{query}", quote=True)
-        link_parts.append(f'<a href="{safe_app_url}">Öppna i Nyhetslässtudio</a>')
-    lines.append("\n" + " · ".join(link_parts) if summary else " · ".join(link_parts))
+        link_line = f'🔗 <a href="{safe_app_url}">Öppna i Nyhetslässtudio</a>'
+    else:
+        safe_url = html.escape(url, quote=True)
+        link_line = f'🔗 <a href="{safe_url}">Läs på 8 Sidor</a>'
+    lines.append(f"\n{link_line}" if summary else link_line)
     return "\n".join(lines)
 
 

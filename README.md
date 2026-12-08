@@ -365,7 +365,7 @@ fixtures, so future HTML or grammar-rule changes are easier to verify.
    - In your GitHub repo, go to **Settings → Secrets and variables → Actions → New repository secret** and add:
      - `TELEGRAM_BOT_TOKEN` = your BotFather token
      - `TELEGRAM_CHAT_ID` = your group's chat ID (including the leading `-`)
-   - *(Optional)* Under **Variables**, you can add `NYHETSLAS_APP_URL` (e.g. `https://your-app.streamlit.app`) if you also want an "Öppna i Nyhetslässtudio" deep link next to each 8 Sidor link.
+   - *(Recommended)* Under **Variables**, add `NYHETSLAS_APP_URL` (e.g. `https://your-app.streamlit.app`) so each article links directly to **"Öppna i Nyhetslässtudio"** (instead of `8sidor.se`).
 4. **Test it manually**:
    - Go to **Actions → 8 Sidor Daily Digest → Run workflow**.
    - You can tick `dry_run` to preview the formatted digest in the workflow logs first, or leave it unticked to send a live test digest to your group.

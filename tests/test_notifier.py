@@ -170,7 +170,7 @@ class NotifierLogicTests(unittest.TestCase):
         self.assertNotIn("<viktigt>", single_payloads[0]["text"])
         self.assertIn("&lt;viktigt&gt;", single_payloads[0]["text"])
         self.assertIn("Öppna i Nyhetslässtudio", single_payloads[0]["text"])
-        self.assertIn("Läs på 8 Sidor", single_payloads[0]["text"])
+        self.assertNotIn("Läs på 8 Sidor", single_payloads[0]["text"])
 
         multi = [
             single[0],
