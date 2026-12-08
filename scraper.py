@@ -6,7 +6,9 @@
 # paragraphs, images) - the website doesn't provide this data as a tidy API,
 # so we have to read its HTML structure ourselves.
 
+import json
 import re
+from datetime import datetime
 from urllib.parse import urljoin  # Combines a base URL with a relative link to build a full, absolute URL.
 import requests  # Used to download web pages over HTTP.
 from bs4 import BeautifulSoup  # Used to parse HTML and search through it easily.
@@ -72,12 +74,82 @@ def fetch_article_links(category: str = "sverige", limit: int = 12) -> list[dict
     return articles
 
 
-def fetch_article_content(url: str) -> dict:
-    """Download a single article page and extract its title, paragraphs, and
-    a representative image."""
-    resp = requests.get(url, headers=HEADERS, timeout=12)
-    resp.raise_for_status()
-    soup = BeautifulSoup(resp.text, "html.parser")
+def _parse_datetime(raw: str | None) -> datetime | None:
+    """Best-effort parser for ISO-like timestamps found in article metadata."""
+    if not raw:
+        return None
+    cleaned = raw.strip()
+    if cleaned.endswith("Z"):
+        cleaned = cleaned[:-1] + "+00:00"
+    try:
+        return datetime.fromisoformat(cleaned)
+    except ValueError:
+        # Try just the YYYY-MM-DD prefix if trailing format is non-standard.
+        match = re.match(r"(\d{4}-\d{2}-\d{2})", cleaned)
+        if match:
+            try:
+                return datetime.fromisoformat(match.group(1))
+            except ValueError:
+                return None
+    return None
+
+
+def _iter_json_ld_dates(soup: BeautifulSoup):
+    """Yield datePublished strings from any JSON-LD blocks on the page."""
+    for script in soup.find_all("script", type="application/ld+json"):
+        raw_json = script.string or script.get_text()
+        if not raw_json:
+            continue
+        try:
+            payload = json.loads(raw_json)
+        except json.JSONDecodeError:
+            continue
+        stack = [payload]
+        while stack:
+            item = stack.pop()
+            if isinstance(item, list):
+                stack.extend(item)
+            elif isinstance(item, dict):
+                if isinstance(item.get("datePublished"), str):
+                    yield item["datePublished"]
+                for val in item.values():
+                    if isinstance(val, (dict, list)):
+                        stack.append(val)
+
+
+def extract_published_at(html_text: str) -> datetime | None:
+    """Extract an article's publication timestamp from common HTML metadata."""
+    soup = BeautifulSoup(html_text, "html.parser")
+
+    for prop in ("article:published_time", "og:published_time"):
+        meta = soup.find("meta", property=prop)
+        parsed = _parse_datetime(meta.get("content") if meta else None)
+        if parsed:
+            return parsed
+
+    for name in ("pubdate", "publishdate", "date"):
+        meta = soup.find("meta", attrs={"name": name})
+        parsed = _parse_datetime(meta.get("content") if meta else None)
+        if parsed:
+            return parsed
+
+    container = soup.find("article") or soup.find("main") or soup
+    for time_el in container.find_all("time"):
+        parsed = _parse_datetime(time_el.get("datetime"))
+        if parsed:
+            return parsed
+
+    for raw_date in _iter_json_ld_dates(soup):
+        parsed = _parse_datetime(raw_date)
+        if parsed:
+            return parsed
+
+    return None
+
+
+def parse_article_content(html_text: str, url: str) -> dict:
+    """Parse a downloaded 8 Sidor article page into title, paragraphs, and image."""
+    soup = BeautifulSoup(html_text, "html.parser")
 
     # The article's main heading is normally the only <h1> on the page.
     title_el = soup.find("h1")
@@ -128,3 +200,16 @@ def fetch_article_content(url: str) -> dict:
         "image_url": image_url,
         "url": url,
     }
+
+
+def fetch_article_html(url: str) -> str:
+    """Download the raw HTML of a single 8 Sidor article page."""
+    resp = requests.get(url, headers=HEADERS, timeout=12)
+    resp.raise_for_status()
+    return resp.text
+
+
+def fetch_article_content(url: str) -> dict:
+    """Download a single article page and extract its title, paragraphs, and
+    a representative image."""
+    return parse_article_content(fetch_article_html(url), url)

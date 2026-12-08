@@ -93,7 +93,10 @@ reading or changing the code.
 | File / folder | Responsibility |
 |---|---|
 | [`app.py`](./app.py) | The main Streamlit page. Builds the sidebar (news source picker, category picker, article list), renders the selected article (title, hero image, body via `reader_component`), opens the word-meaning popup when a word is clicked, and manages deep-linking (reads `st.query_params` on load to restore a shared article, writes `src`/`cat`/`url` query parameters back to the address bar whenever the selection changes, and renders the "🔗 Dela den här artikeln" shareable-link box). This is the file you run to start the app. |
-| [`scraper.py`](./scraper.py) | All web-scraping logic for **8sidor.se**: `fetch_article_links()` gets the headline list for a category, `fetch_article_content()` gets one article's title, paragraphs, and image. Uses `requests` + `BeautifulSoup`. |
+| [`scraper.py`](./scraper.py) | All web-scraping logic for **8sidor.se**: `fetch_article_links()` gets the headline list for a category, `fetch_article_content()` gets one article's title, paragraphs, and image, and `extract_published_at()` parses publication timestamps for the daily digest. Uses `requests` + `BeautifulSoup`. |
+| [`notifier.py`](./notifier.py) | Standalone daily-digest script for **8 Sidor → Start**. Checks the front page for unseen articles, extracts a short summary for each, and sends a single daily digest to a Telegram group (with `--dry-run` support for local testing). |
+| [`.github/workflows/daily-digest.yml`](./.github/workflows/daily-digest.yml) | GitHub Actions workflow that runs `notifier.py` once daily (17:00 UTC) and persists seen article URLs between runs via GitHub Actions cache. |
+| [`tests/test_notifier.py`](./tests/test_notifier.py) | Offline `unittest` suite covering `scraper.py` parsing helpers and `notifier.py` summary, deduplication, and Telegram formatting/splitting logic. |
 | [`omni_scraper.py`](./omni_scraper.py) | All web-scraping logic for **omni.se** (the same two functions as `scraper.py`, so `app.py` can treat all sources interchangeably). Also defines `CATEGORIES`, the mapping from Swedish category labels to Omni's URL slugs. |
 | [`aftonbladet_scraper.py`](./aftonbladet_scraper.py) | All web-scraping logic for **aftonbladet.se** (the same two functions as `scraper.py`/`omni_scraper.py`). Also defines `CATEGORIES` (only the sections with a simple, consistent headline-list template: Nyheter, Senaste nytt, Kultur, Ledare, Min ekonomi, Debatt) and skips paywalled "Aftonbladet Plus" articles. |
 | [`nlp_engine.py`](./nlp_engine.py) | The "dictionary brain". Loads the spaCy Swedish model (`load_nlp`), loads/parses the local dictionary XML into a fast lookup index (`load_lexicon_index`), guesses possible base forms for inflected Swedish words (`_candidate_lemmas`), queries Swedish Wiktionary as a fallback (`_lookup_sv_wiktionary`), translates the clicked word's whole sentence into English for a *contextual* translation (`_translate_in_context`, via MyMemory/`deep-translator`), and ties it all together in `lookup_selection()`, which `app.py` calls whenever a word is clicked. Source-agnostic: it works the same way for 8 Sidor, Omni, and Aftonbladet text. |
@@ -346,6 +349,32 @@ any of the scraper modules' HTML parsing or `nlp_engine.py`'s
 suffix-stripping/lemma logic), consider adding small unit tests around
 those pure functions (e.g. `_candidate_lemmas()`) using sample HTML/text
 fixtures, so future HTML or grammar-rule changes are easier to verify.
+
+### Telegram daily digest (GitHub Actions)
+
+`notifier.py` and [`.github/workflows/daily-digest.yml`](./.github/workflows/daily-digest.yml) monitor **8 Sidor → Start** (`https://8sidor.se/`) once per day (17:00 UTC) and post a single digest message with short article previews and original 8 Sidor links to a Telegram group whenever new articles are published.
+
+#### Setup steps
+
+1. **Create a Telegram bot**:
+   - Open `@BotFather` in Telegram, run `/newbot`, and copy the bot token.
+2. **Add the bot to your Telegram group and get the Group Chat ID**:
+   - Add the new bot to your target group and send a message in the group (e.g. `/start` or `hello`).
+   - Open `https://api.telegram.org/bot<YOUR_BOT_TOKEN>/getUpdates` in a browser (or check with a bot like `@RawDataBot`) and find `"chat":{"id":-100...}` — that negative number is your `TELEGRAM_CHAT_ID`.
+3. **Add GitHub Repository Secrets**:
+   - In your GitHub repo, go to **Settings → Secrets and variables → Actions → New repository secret** and add:
+     - `TELEGRAM_BOT_TOKEN` = your BotFather token
+     - `TELEGRAM_CHAT_ID` = your group's chat ID (including the leading `-`)
+   - *(Optional)* Under **Variables**, you can add `NYHETSLAS_APP_URL` (e.g. `https://your-app.streamlit.app`) if you also want an "Öppna i Nyhetslässtudio" deep link next to each 8 Sidor link.
+4. **Test it manually**:
+   - Go to **Actions → 8 Sidor Daily Digest → Run workflow**.
+   - You can tick `dry_run` to preview the formatted digest in the workflow logs first, or leave it unticked to send a live test digest to your group.
+
+#### Running tests locally
+
+```bash
+python -m unittest discover -s tests -v
+```
 
 ### Deploying (e.g. Streamlit Community Cloud)
 
