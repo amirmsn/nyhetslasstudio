@@ -1,0 +1,31 @@
+# requirements.txt
+# ----------------
+# This lists the external Python packages (libraries) this app needs.
+# Install them all with:  pip install -r requirements.txt
+
+streamlit>=1.45.0        # Framework that turns this Python script into an interactive web app/UI.
+                         # (>=1.45.0 specifically for st.context.url, used to build shareable article links.)
+requests>=2.32.0         # Used to download web pages and call web APIs (news site, Wiktionary).
+beautifulsoup4>=4.12.0   # Used to parse/search HTML (scraping the news site, cleaning Wiktionary text).
+spacy>=3.7.0             # NLP library used to analyze Swedish grammar (word types, base forms, sentences).
+# The Swedish grammar model itself, installed directly as a pip package (not
+# just downloaded at runtime). nlp_engine.load_nlp() *also* has a fallback
+# that tries to `spacy download` this model if it's somehow still missing,
+# but relying on that alone isn't enough for cloud deployments (e.g.
+# Streamlit Community Cloud): installing packages at *runtime*, inside the
+# already-running app, is unreliable there (and can silently fail), which
+# previously caused Ordklass/POS tagging to permanently fall back to a
+# tagger-less blank pipeline on the deployed app even though it worked
+# locally. Listing the model wheel here makes it part of the normal
+# `pip install -r requirements.txt` step instead.
+https://github.com/explosion/spacy-models/releases/download/sv_core_news_md-3.8.0/sv_core_news_md-3.8.0-py3-none-any.whl
+pandas>=2.2.0            # General-purpose data handling library (available for use if/when needed).
+deep-translator>=1.11.4  # Translates whole sentences (MyMemory backend) for the word popup's contextual translation.
+
+# Windows-only: makes Python trust the same root certificates as Windows
+# itself (instead of only the public CAs bundled in `certifi`). This fixes
+# "CERTIFICATE_VERIFY_FAILED: unable to get local issuer certificate" errors
+# that happen on corporate networks with TLS-inspecting proxies (e.g. on a
+# managed Hitachi Energy laptop), where Windows trusts the corporate root CA
+# but `certifi` doesn't. Not needed (and skipped) on Streamlit Cloud/Linux.
+pip-system-certs>=4.0; sys_platform == "win32"
