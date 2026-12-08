@@ -94,7 +94,7 @@ reading or changing the code.
 |---|---|
 | [`app.py`](./app.py) | The main Streamlit page. Builds the sidebar (news source picker, category picker, article list), renders the selected article (title, hero image, body via `reader_component`), opens the word-meaning popup when a word is clicked, and manages deep-linking (reads `st.query_params` on load to restore a shared article, writes `src`/`cat`/`url` query parameters back to the address bar whenever the selection changes, and renders the "🔗 Dela den här artikeln" shareable-link box). This is the file you run to start the app. |
 | [`scraper.py`](./scraper.py) | All web-scraping logic for **8sidor.se**: `fetch_article_links()` gets the headline list for a category, `fetch_article_content()` gets one article's title, paragraphs, and image, and `extract_published_at()` parses publication timestamps for the daily digest. Uses `requests` + `BeautifulSoup`. |
-| [`notifier.py`](./notifier.py) | Standalone daily-digest script for **8 Sidor → Start**. Checks the front page for unseen articles, extracts a short summary for each, and sends a single daily digest to a Telegram group (with `--dry-run` support for local testing). |
+| [`notifier.py`](./notifier.py) | Standalone daily-digest script for **8 Sidor → Start**. Checks the front page for unseen articles, extracts each article's short summary and image URL, and sends one photo card per new article (or text card if no image is available) to a Telegram channel or group (with `--dry-run` support for local testing). |
 | [`.github/workflows/daily-digest.yml`](./.github/workflows/daily-digest.yml) | GitHub Actions workflow that runs `notifier.py` once daily (17:00 UTC) and persists seen article URLs between runs via GitHub Actions cache. |
 | [`tests/test_notifier.py`](./tests/test_notifier.py) | Offline `unittest` suite covering `scraper.py` parsing helpers and `notifier.py` summary, deduplication, and Telegram formatting/splitting logic. |
 | [`omni_scraper.py`](./omni_scraper.py) | All web-scraping logic for **omni.se** (the same two functions as `scraper.py`, so `app.py` can treat all sources interchangeably). Also defines `CATEGORIES`, the mapping from Swedish category labels to Omni's URL slugs. |
@@ -352,7 +352,7 @@ fixtures, so future HTML or grammar-rule changes are easier to verify.
 
 ### Telegram daily digest (GitHub Actions)
 
-`notifier.py` and [`.github/workflows/daily-digest.yml`](./.github/workflows/daily-digest.yml) monitor **8 Sidor → Start** (`https://8sidor.se/`) once per day (17:00 UTC) and post a single digest message with short article previews and original 8 Sidor links to a Telegram group whenever new articles are published.
+`notifier.py` and [`.github/workflows/daily-digest.yml`](./.github/workflows/daily-digest.yml) monitor **8 Sidor → Start** (`https://8sidor.se/`) once per day (17:00 UTC) and post a daily digest to a Telegram channel or group—sending one photo card per new article (with its image, short summary, and original 8 Sidor link, falling back to text if an article has no image).
 
 #### Setup steps
 

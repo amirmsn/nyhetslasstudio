@@ -1,7 +1,8 @@
 # notifier.py
 # -----------
 # Standalone script that monitors the 8 Sidor front page ("Start") and sends
-# a single daily digest of newly published articles to a Telegram group.
+# a daily digest of newly published articles to a Telegram channel or group,
+# sending one photo card per article when an article image is available.
 #
 # Designed to be run on a daily schedule (e.g. via GitHub Actions) using a
 # lightweight JSON state file to remember which article URLs have already been
@@ -39,6 +40,7 @@ DEFAULT_STATE_FILE = ".notifier_state.json"
 DEFAULT_FETCH_LIMIT = 20
 MAX_STORED_URLS = 200
 TELEGRAM_SOFT_LIMIT = 3800
+TELEGRAM_CAPTION_LIMIT = 1024
 TELEGRAM_API_BASE = "https://api.telegram.org"
 
 
@@ -140,6 +142,7 @@ def collect_new_articles(
     for link in unseen_links:
         title = link["title"]
         summary = ""
+        image_url = None
         published_at = None
         try:
             raw_html = fetch_html(link["url"])
@@ -147,6 +150,7 @@ def collect_new_articles(
             if parsed.get("title") and parsed["title"] != "Utan rubrik":
                 title = parsed["title"]
             summary = build_summary(parsed.get("paragraphs", []))
+            image_url = parsed.get("image_url")
             published_at = scraper.extract_published_at(raw_html)
         except Exception as exc:
             # Keep the headline + URL even if a single article page fails to fetch.
@@ -156,6 +160,7 @@ def collect_new_articles(
             {
                 "title": title,
                 "summary": summary,
+                "image_url": image_url,
                 "url": link["url"],
                 "published_at": published_at,
             }
@@ -179,85 +184,150 @@ def collect_new_articles(
     return items_to_notify, updated_seen
 
 
-def _format_article_block(index: int, item: dict, app_url: str | None = None) -> str:
-    """Format a single article entry using Telegram-safe HTML."""
-    safe_title = html.escape(item["title"])
-    safe_url = html.escape(item["url"], quote=True)
-    lines = [f"{index}. <b>{safe_title}</b>"]
+def _render_card_html(
+    title: str,
+    summary: str,
+    url: str,
+    app_url: str | None = None,
+    header_line: str | None = None,
+) -> str:
+    """Render a single article card in Telegram HTML."""
+    lines: list[str] = []
+    if header_line:
+        lines.append(header_line)
+    lines.append(f"<b>{html.escape(title)}</b>")
+    if summary:
+        lines.append(html.escape(summary))
 
-    if item.get("summary"):
-        lines.append(html.escape(item["summary"]))
-
+    safe_url = html.escape(url, quote=True)
     link_parts = [f'🔗 <a href="{safe_url}">Läs på 8 Sidor</a>']
     if app_url:
         base = app_url.rstrip("/")
-        query = urlencode({"src": "8sidor", "cat": "Start", "url": item["url"]})
+        query = urlencode({"src": "8sidor", "cat": "Start", "url": url})
         safe_app_url = html.escape(f"{base}/?{query}", quote=True)
         link_parts.append(f'<a href="{safe_app_url}">Öppna i Nyhetslässtudio</a>')
-
-    lines.append(" · ".join(link_parts))
+    lines.append("\n" + " · ".join(link_parts) if summary else " · ".join(link_parts))
     return "\n".join(lines)
 
 
-def format_digest_messages(
+def format_article_card(
+    item: dict,
+    app_url: str | None = None,
+    header_line: str | None = None,
+    max_len: int = TELEGRAM_CAPTION_LIMIT,
+) -> str:
+    """Format one article card, trimming summary if needed to stay within max_len."""
+    title = item["title"]
+    summary = item.get("summary") or ""
+    url = item["url"]
+
+    rendered = _render_card_html(
+        title=title, summary=summary, url=url, app_url=app_url, header_line=header_line
+    )
+    if len(rendered) <= max_len or not summary:
+        return rendered
+
+    # Binary/iterative shrink based on overflow so HTML tags stay intact.
+    overflow = len(rendered) - max_len
+    target_chars = max(0, len(summary) - overflow - 8)
+    while target_chars >= 40:
+        trimmed = build_summary([summary], max_chars=target_chars)
+        candidate = _render_card_html(
+            title=title, summary=trimmed, url=url, app_url=app_url, header_line=header_line
+        )
+        if len(candidate) <= max_len:
+            return candidate
+        target_chars -= 25
+
+    return _render_card_html(
+        title=title, summary="", url=url, app_url=app_url, header_line=header_line
+    )
+
+
+def build_digest_payloads(
     items: list[dict],
     now: datetime,
     app_url: str | None = None,
-    max_len: int = TELEGRAM_SOFT_LIMIT,
-) -> list[str]:
-    """Format the daily digest into one or more Telegram HTML messages under max_len."""
+    caption_limit: int = TELEGRAM_CAPTION_LIMIT,
+    text_limit: int = TELEGRAM_SOFT_LIMIT,
+) -> list[dict]:
+    """Build per-article photo/text payloads for Telegram."""
     if not items:
         return []
 
     date_str = now.astimezone(STOCKHOLM_TZ).strftime("%Y-%m-%d")
-    count = len(items)
-    count_label = "1 ny artikel på startsidan" if count == 1 else f"{count} nya artiklar på startsidan"
-    first_header = f"📰 <b>8 Sidor – Dagens nyheter ({date_str})</b>\n<i>{count_label}</i>"
-    cont_header = f"📰 <b>8 Sidor – Dagens nyheter ({date_str}, forts.)</b>"
+    payloads: list[dict] = []
 
-    messages: list[str] = []
-    current = first_header
-
-    for idx, item in enumerate(items, start=1):
-        block = _format_article_block(idx, item, app_url=app_url)
-        candidate = f"{current}\n\n{block}"
-        if len(candidate) <= max_len:
-            current = candidate
+    if len(items) == 1:
+        item = items[0]
+        has_image = bool(item.get("image_url"))
+        limit = caption_limit if has_image else text_limit
+        card_text = format_article_card(
+            item,
+            app_url=app_url,
+            header_line=f"📰 <b>8 Sidor – Dagens nyheter ({date_str})</b>\n",
+            max_len=limit,
+        )
+        if has_image:
+            payloads.append(
+                {"type": "photo", "image_url": item["image_url"], "text": card_text}
+            )
         else:
-            if current not in (first_header, cont_header):
-                messages.append(current)
-                current = cont_header
-                candidate = f"{current}\n\n{block}"
-            if len(candidate) <= max_len:
-                current = candidate
-            else:
-                # Single block still exceeds max_len: drop summary rather than slicing HTML tags.
-                compact_item = {**item, "summary": ""}
-                compact_block = _format_article_block(idx, compact_item, app_url=app_url)
-                compact_candidate = f"{current}\n\n{compact_block}"
-                if current not in (first_header, cont_header) and len(compact_candidate) > max_len:
-                    messages.append(current)
-                    current = cont_header
-                    compact_candidate = f"{current}\n\n{compact_block}"
-                current = compact_candidate
+            payloads.append({"type": "text", "text": card_text})
+        return payloads
 
-    if current not in (first_header, cont_header) or not messages:
-        messages.append(current)
+    payloads.append(
+        {
+            "type": "text",
+            "text": (
+                f"📰 <b>8 Sidor – Dagens nyheter ({date_str})</b>\n"
+                f"<i>{len(items)} nya artiklar på startsidan</i>"
+            ),
+        }
+    )
+    for item in items:
+        has_image = bool(item.get("image_url"))
+        limit = caption_limit if has_image else text_limit
+        card_text = format_article_card(item, app_url=app_url, max_len=limit)
+        if has_image:
+            payloads.append(
+                {"type": "photo", "image_url": item["image_url"], "text": card_text}
+            )
+        else:
+            payloads.append({"type": "text", "text": card_text})
 
-    return messages
+    return payloads
 
 
-def send_telegram_messages(token: str, chat_id: str, messages: list[str]) -> None:
-    """Send one or more HTML-formatted messages to a Telegram chat/group."""
-    endpoint = f"{TELEGRAM_API_BASE}/bot{token}/sendMessage"
-    for message in messages:
+def _post_telegram_text(token: str, chat_id: str, text: str) -> None:
+    """Send an HTML text message via Telegram's sendMessage endpoint."""
+    resp = requests.post(
+        f"{TELEGRAM_API_BASE}/bot{token}/sendMessage",
+        json={
+            "chat_id": chat_id,
+            "text": text,
+            "parse_mode": "HTML",
+            "disable_web_page_preview": True,
+        },
+        timeout=15,
+    )
+    resp.raise_for_status()
+    body = resp.json()
+    if not body.get("ok"):
+        raise RuntimeError(f"Telegram API error: {body}")
+
+
+def _post_telegram_photo(token: str, chat_id: str, image_url: str, caption: str) -> None:
+    """Send an image + caption via sendPhoto, uploading bytes or falling back to text if needed."""
+    endpoint = f"{TELEGRAM_API_BASE}/bot{token}/sendPhoto"
+    try:
         resp = requests.post(
             endpoint,
             json={
                 "chat_id": chat_id,
-                "text": message,
+                "photo": image_url,
+                "caption": caption,
                 "parse_mode": "HTML",
-                "disable_web_page_preview": True,
             },
             timeout=15,
         )
@@ -265,6 +335,40 @@ def send_telegram_messages(token: str, chat_id: str, messages: list[str]) -> Non
         body = resp.json()
         if not body.get("ok"):
             raise RuntimeError(f"Telegram API error: {body}")
+        return
+    except Exception as url_exc:
+        # Some hosts block Telegram's image fetcher; try downloading and uploading directly.
+        try:
+            img_resp = requests.get(image_url, headers=scraper.HEADERS, timeout=15)
+            img_resp.raise_for_status()
+            filename = Path(image_url.split("?")[0]).name or "article.jpg"
+            upload_resp = requests.post(
+                endpoint,
+                data={"chat_id": chat_id, "caption": caption, "parse_mode": "HTML"},
+                files={"photo": (filename, img_resp.content)},
+                timeout=20,
+            )
+            upload_resp.raise_for_status()
+            body = upload_resp.json()
+            if not body.get("ok"):
+                raise RuntimeError(f"Telegram API error: {body}")
+            return
+        except Exception as upload_exc:
+            print(
+                f"Warning: photo send failed for {image_url} ({url_exc}; upload: {upload_exc}); "
+                "falling back to text message.",
+                file=sys.stderr,
+            )
+            _post_telegram_text(token, chat_id, caption)
+
+
+def send_telegram_payloads(token: str, chat_id: str, payloads: list[dict]) -> None:
+    """Send a sequence of photo and/or text payloads to a Telegram chat or channel."""
+    for payload in payloads:
+        if payload["type"] == "photo":
+            _post_telegram_photo(token, chat_id, payload["image_url"], payload["text"])
+        else:
+            _post_telegram_text(token, chat_id, payload["text"])
 
 
 def run_digest(
@@ -287,26 +391,33 @@ def run_digest(
     if not items:
         if notify_empty:
             date_str = current_time.astimezone(STOCKHOLM_TZ).strftime("%Y-%m-%d")
-            messages = [f"📰 <b>8 Sidor – {date_str}</b>\nInga nya artiklar på startsidan idag."]
+            payloads = [
+                {
+                    "type": "text",
+                    "text": f"📰 <b>8 Sidor – {date_str}</b>\nInga nya artiklar på startsidan idag.",
+                }
+            ]
         else:
-            messages = []
+            payloads = []
     else:
-        messages = format_digest_messages(items, now=current_time, app_url=app_url)
+        payloads = build_digest_payloads(items, now=current_time, app_url=app_url)
 
     if dry_run:
-        if messages:
-            for i, msg in enumerate(messages, start=1):
-                print(f"--- DRY RUN MESSAGE {i}/{len(messages)} ---")
-                print(msg)
+        if payloads:
+            for i, payload in enumerate(payloads, start=1):
+                print(f"--- DRY RUN MESSAGE {i}/{len(payloads)} ({payload['type']}) ---")
+                if payload["type"] == "photo":
+                    print(f"[PHOTO: {payload['image_url']}]")
+                print(payload["text"])
         else:
             print("DRY RUN: No new articles to notify.")
         return len(items)
 
-    if messages:
+    if payloads:
         if not token or not chat_id:
             raise ValueError("TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID must be set.")
-        send_telegram_messages(token, chat_id, messages)
-        print(f"Sent {len(messages)} Telegram digest message(s) covering {len(items)} article(s).")
+        send_telegram_payloads(token, chat_id, payloads)
+        print(f"Sent {len(payloads)} Telegram message(s) covering {len(items)} article(s).")
     else:
         print("No new articles on 8 Sidor Start; skipping Telegram notification.")
 

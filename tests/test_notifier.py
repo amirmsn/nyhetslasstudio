@@ -151,33 +151,84 @@ class NotifierLogicTests(unittest.TestCase):
         self.assertEqual(items[0]["summary"], "")
         self.assertIn("https://8sidor.se/2026/12/new/", updated_seen)
 
-    def test_format_digest_escapes_html_and_splits_long_digests(self):
+    def test_build_digest_payloads_single_and_multi_with_images(self):
         now = datetime(2026, 12, 8, 18, 0, tzinfo=notifier.STOCKHOLM_TZ)
-        items = [
+        single = [
             {
-                "title": f"Rubrik & <viktigt> #{i}",
-                "summary": "Kort sammanfattning med <tag> & specialtecken. " * 3,
-                "url": f"https://8sidor.se/2026/12/artikel-{i}/",
+                "title": "Rubrik & <viktigt>",
+                "summary": "Kort sammanfattning med <tag> & specialtecken. " * 25,
+                "image_url": "https://8sidor.se/wp-content/uploads/hero.jpg",
+                "url": "https://8sidor.se/2026/12/artikel-1/",
             }
-            for i in range(1, 6)
         ]
-        messages = notifier.format_digest_messages(
-            items,
-            now=now,
-            app_url="https://example.streamlit.app",
-            max_len=750,
+        single_payloads = notifier.build_digest_payloads(
+            single, now=now, app_url="https://example.streamlit.app"
         )
-        self.assertGreater(len(messages), 1)
-        for msg in messages:
-            self.assertLessEqual(len(msg), 750)
-            self.assertNotIn("<viktigt>", msg)
-            self.assertIn("&lt;viktigt&gt;", msg)
-        self.assertIn("Öppna i Nyhetslässtudio", messages[0])
-        self.assertIn("Läs på 8 Sidor", messages[0])
+        self.assertEqual(len(single_payloads), 1)
+        self.assertEqual(single_payloads[0]["type"], "photo")
+        self.assertLessEqual(len(single_payloads[0]["text"]), notifier.TELEGRAM_CAPTION_LIMIT)
+        self.assertNotIn("<viktigt>", single_payloads[0]["text"])
+        self.assertIn("&lt;viktigt&gt;", single_payloads[0]["text"])
+        self.assertIn("Öppna i Nyhetslässtudio", single_payloads[0]["text"])
+        self.assertIn("Läs på 8 Sidor", single_payloads[0]["text"])
+
+        multi = [
+            single[0],
+            {
+                "title": "Artikel utan bild",
+                "summary": "En textbaserad artikel utan omslagsbild.",
+                "image_url": None,
+                "url": "https://8sidor.se/2026/12/artikel-2/",
+            },
+        ]
+        multi_payloads = notifier.build_digest_payloads(multi, now=now)
+        self.assertEqual(len(multi_payloads), 3)
+        self.assertEqual(multi_payloads[0]["type"], "text")
+        self.assertIn("2 nya artiklar", multi_payloads[0]["text"])
+        self.assertEqual(multi_payloads[1]["type"], "photo")
+        self.assertEqual(multi_payloads[2]["type"], "text")
 
 
 class RunDigestIntegrationTests(unittest.TestCase):
-    def test_run_digest_sends_once_then_deduplicates(self):
+    def test_photo_fallback_uploads_bytes_then_falls_back_to_text(self):
+        ok_resp = MagicMock()
+        ok_resp.json.return_value = {"ok": True}
+        ok_resp.raise_for_status.return_value = None
+
+        bad_resp = MagicMock()
+        bad_resp.raise_for_status.side_effect = RuntimeError("400 bad url")
+
+        img_get_resp = MagicMock()
+        img_get_resp.content = b"fake-jpeg-bytes"
+        img_get_resp.raise_for_status.return_value = None
+
+        payload = [
+            {
+                "type": "photo",
+                "image_url": "https://8sidor.se/hero.jpg",
+                "text": "<b>Rubrik</b>",
+            }
+        ]
+
+        # 1. URL send fails -> image downloaded & uploaded via multipart files.
+        with (
+            patch("notifier.requests.post", side_effect=[bad_resp, ok_resp]) as mock_post,
+            patch("notifier.requests.get", return_value=img_get_resp),
+        ):
+            notifier.send_telegram_payloads("123:ABC", "@channel", payload)
+            self.assertEqual(mock_post.call_count, 2)
+            self.assertIn("files", mock_post.call_args_list[1].kwargs)
+
+        # 2. URL send fails AND image download fails -> falls back to sendMessage.
+        with (
+            patch("notifier.requests.post", side_effect=[bad_resp, ok_resp]) as mock_post,
+            patch("notifier.requests.get", side_effect=RuntimeError("img blocked")),
+        ):
+            notifier.send_telegram_payloads("123:ABC", "@channel", payload)
+            self.assertEqual(mock_post.call_count, 2)
+            self.assertTrue(mock_post.call_args_list[1].args[0].endswith("/sendMessage"))
+
+    def test_run_digest_sends_photo_once_then_deduplicates(self):
         now = datetime(2026, 12, 8, 18, 0, tzinfo=notifier.STOCKHOLM_TZ)
         links = [{"title": "Sverige får ny lag", "url": "https://8sidor.se/2026/12/lag/"}]
 
@@ -201,7 +252,7 @@ class RunDigestIntegrationTests(unittest.TestCase):
                 self.assertFalse(state_file.exists())
                 mock_post.assert_not_called()
 
-                # Real run should post 1 message and save state.
+                # Real run should post 1 photo card and save state.
                 sent_count = notifier.run_digest(
                     state_path=state_file,
                     token="123:ABC",
@@ -211,12 +262,16 @@ class RunDigestIntegrationTests(unittest.TestCase):
                 self.assertEqual(sent_count, 1)
                 self.assertTrue(state_file.exists())
                 mock_post.assert_called_once()
+                self.assertTrue(mock_post.call_args.args[0].endswith("/sendPhoto"))
                 sent_payload = mock_post.call_args.kwargs["json"]
                 self.assertEqual(sent_payload["chat_id"], "-100999")
                 self.assertEqual(sent_payload["parse_mode"], "HTML")
-                self.assertTrue(sent_payload["disable_web_page_preview"])
-                self.assertIn("Riksdagen har röstat ja", sent_payload["text"])
-                self.assertIn("https://8sidor.se/2026/12/lag/", sent_payload["text"])
+                self.assertEqual(
+                    sent_payload["photo"],
+                    "https://8sidor.se/wp-content/uploads/hero.jpg",
+                )
+                self.assertIn("Riksdagen har röstat ja", sent_payload["caption"])
+                self.assertIn("https://8sidor.se/2026/12/lag/", sent_payload["caption"])
 
                 # Second run with same articles should not send again.
                 mock_post.reset_mock()
