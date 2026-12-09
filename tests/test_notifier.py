@@ -169,6 +169,7 @@ class NotifierLogicTests(unittest.TestCase):
         self.assertLessEqual(len(single_payloads[0]["text"]), notifier.TELEGRAM_CAPTION_LIMIT)
         self.assertNotIn("<viktigt>", single_payloads[0]["text"])
         self.assertIn("&lt;viktigt&gt;", single_payloads[0]["text"])
+        self.assertIn("Nyhetslässtudio – Dagens nyheter", single_payloads[0]["text"])
         self.assertIn("Öppna i Nyhetslässtudio", single_payloads[0]["text"])
         self.assertNotIn("Läs på 8 Sidor", single_payloads[0]["text"])
 
@@ -227,6 +228,24 @@ class RunDigestIntegrationTests(unittest.TestCase):
             notifier.send_telegram_payloads("123:ABC", "@channel", payload)
             self.assertEqual(mock_post.call_count, 2)
             self.assertTrue(mock_post.call_args_list[1].args[0].endswith("/sendMessage"))
+
+    def test_only_first_payload_triggers_notification(self):
+        ok_resp = MagicMock()
+        ok_resp.json.return_value = {"ok": True}
+        ok_resp.raise_for_status.return_value = None
+
+        payloads = [
+            {"type": "text", "text": "Header"},
+            {"type": "photo", "image_url": "https://8sidor.se/1.jpg", "text": "Card 1"},
+            {"type": "text", "text": "Card 2"},
+        ]
+
+        with patch("notifier.requests.post", return_value=ok_resp) as mock_post:
+            notifier.send_telegram_payloads("123:ABC", "@channel", payloads)
+            self.assertEqual(mock_post.call_count, 3)
+            self.assertFalse(mock_post.call_args_list[0].kwargs["json"]["disable_notification"])
+            self.assertTrue(mock_post.call_args_list[1].kwargs["json"]["disable_notification"])
+            self.assertTrue(mock_post.call_args_list[2].kwargs["json"]["disable_notification"])
 
     def test_run_digest_sends_photo_once_then_deduplicates(self):
         now = datetime(2026, 12, 8, 18, 0, tzinfo=notifier.STOCKHOLM_TZ)

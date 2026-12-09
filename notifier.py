@@ -266,7 +266,7 @@ def build_digest_payloads(
         card_text = format_article_card(
             item,
             app_url=app_url,
-            header_line=f"📰 <b>8 Sidor – Dagens nyheter ({date_str})</b>\n",
+            header_line=f"📰 <b>Nyhetslässtudio – Dagens nyheter ({date_str})</b>\n",
             max_len=limit,
         )
         if has_image:
@@ -281,7 +281,7 @@ def build_digest_payloads(
         {
             "type": "text",
             "text": (
-                f"📰 <b>8 Sidor – Dagens nyheter ({date_str})</b>\n"
+                f"📰 <b>Nyhetslässtudio – Dagens nyheter ({date_str})</b>\n"
                 f"<i>{len(items)} nya artiklar på startsidan</i>"
             ),
         }
@@ -300,7 +300,12 @@ def build_digest_payloads(
     return payloads
 
 
-def _post_telegram_text(token: str, chat_id: str, text: str) -> None:
+def _post_telegram_text(
+    token: str,
+    chat_id: str,
+    text: str,
+    disable_notification: bool = False,
+) -> None:
     """Send an HTML text message via Telegram's sendMessage endpoint."""
     resp = requests.post(
         f"{TELEGRAM_API_BASE}/bot{token}/sendMessage",
@@ -309,6 +314,7 @@ def _post_telegram_text(token: str, chat_id: str, text: str) -> None:
             "text": text,
             "parse_mode": "HTML",
             "disable_web_page_preview": True,
+            "disable_notification": disable_notification,
         },
         timeout=15,
     )
@@ -318,7 +324,13 @@ def _post_telegram_text(token: str, chat_id: str, text: str) -> None:
         raise RuntimeError(f"Telegram API error: {body}")
 
 
-def _post_telegram_photo(token: str, chat_id: str, image_url: str, caption: str) -> None:
+def _post_telegram_photo(
+    token: str,
+    chat_id: str,
+    image_url: str,
+    caption: str,
+    disable_notification: bool = False,
+) -> None:
     """Send an image + caption via sendPhoto, uploading bytes or falling back to text if needed."""
     endpoint = f"{TELEGRAM_API_BASE}/bot{token}/sendPhoto"
     try:
@@ -329,6 +341,7 @@ def _post_telegram_photo(token: str, chat_id: str, image_url: str, caption: str)
                 "photo": image_url,
                 "caption": caption,
                 "parse_mode": "HTML",
+                "disable_notification": disable_notification,
             },
             timeout=15,
         )
@@ -345,7 +358,12 @@ def _post_telegram_photo(token: str, chat_id: str, image_url: str, caption: str)
             filename = Path(image_url.split("?")[0]).name or "article.jpg"
             upload_resp = requests.post(
                 endpoint,
-                data={"chat_id": chat_id, "caption": caption, "parse_mode": "HTML"},
+                data={
+                    "chat_id": chat_id,
+                    "caption": caption,
+                    "parse_mode": "HTML",
+                    "disable_notification": "true" if disable_notification else "false",
+                },
                 files={"photo": (filename, img_resp.content)},
                 timeout=20,
             )
@@ -360,16 +378,30 @@ def _post_telegram_photo(token: str, chat_id: str, image_url: str, caption: str)
                 "falling back to text message.",
                 file=sys.stderr,
             )
-            _post_telegram_text(token, chat_id, caption)
+            _post_telegram_text(
+                token, chat_id, caption, disable_notification=disable_notification
+            )
 
 
 def send_telegram_payloads(token: str, chat_id: str, payloads: list[dict]) -> None:
-    """Send a sequence of photo and/or text payloads to a Telegram chat or channel."""
-    for payload in payloads:
+    """Send payloads to a Telegram chat/channel, notifying only on the first message."""
+    for idx, payload in enumerate(payloads):
+        silent = idx > 0
         if payload["type"] == "photo":
-            _post_telegram_photo(token, chat_id, payload["image_url"], payload["text"])
+            _post_telegram_photo(
+                token,
+                chat_id,
+                payload["image_url"],
+                payload["text"],
+                disable_notification=silent,
+            )
         else:
-            _post_telegram_text(token, chat_id, payload["text"])
+            _post_telegram_text(
+                token,
+                chat_id,
+                payload["text"],
+                disable_notification=silent,
+            )
 
 
 def run_digest(
@@ -395,7 +427,7 @@ def run_digest(
             payloads = [
                 {
                     "type": "text",
-                    "text": f"📰 <b>8 Sidor – {date_str}</b>\nInga nya artiklar på startsidan idag.",
+                    "text": f"📰 <b>Nyhetslässtudio – {date_str}</b>\nInga nya artiklar på startsidan idag.",
                 }
             ]
         else:
