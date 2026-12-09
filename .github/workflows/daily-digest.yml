@@ -2,8 +2,9 @@ name: 8 Sidor Daily Digest
 
 on:
   schedule:
-    # Runs once daily at 17:00 UTC (18:00 CET / 19:00 CEST).
-    - cron: "0 17 * * *"
+    # Runs once daily at 17:23 UTC (18:23 CET / 19:23 CEST).
+    # Uses an off-peak minute (:23) because GitHub Actions drops/delays :00 crons.
+    - cron: "23 17 * * *"
   workflow_dispatch:
     inputs:
       dry_run:
@@ -48,11 +49,11 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           NYHETSLAS_APP_URL: ${{ vars.NYHETSLAS_APP_URL }}
-          DRY_RUN: ${{ inputs.dry_run || 'false' }}
+          DRY_RUN: ${{ github.event.inputs.dry_run || 'false' }}
         run: python notifier.py
 
       - name: Save seen-articles state
-        if: ${{ success() && !inputs.dry_run }}
+        if: ${{ success() && github.event.inputs.dry_run != 'true' }}
         uses: actions/cache/save@v4
         with:
           path: .notifier_state.json
