@@ -5,6 +5,7 @@ import unittest
 from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import MagicMock, patch
+import requests
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -81,6 +82,23 @@ class ScraperHelpersTests(unittest.TestCase):
         self.assertEqual(ld_dt.hour, 8)
 
         self.assertIsNone(scraper.extract_published_at("<html><body><h1>Hej</h1></body></html>"))
+
+    def test_get_with_retries_recovers_from_read_timeout(self):
+        ok_resp = MagicMock()
+        ok_resp.status_code = 200
+        ok_resp.raise_for_status.return_value = None
+
+        with (
+            patch(
+                "scraper.requests.get",
+                side_effect=[requests.exceptions.ReadTimeout("timed out"), ok_resp],
+            ) as mock_get,
+            patch("scraper.time.sleep") as mock_sleep,
+        ):
+            resp = scraper._get_with_retries("https://8sidor.se/", backoff_seconds=0.1)
+            self.assertIs(resp, ok_resp)
+            self.assertEqual(mock_get.call_count, 2)
+            mock_sleep.assert_called_once()
 
 
 class NotifierLogicTests(unittest.TestCase):

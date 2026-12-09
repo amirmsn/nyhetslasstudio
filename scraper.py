@@ -8,6 +8,7 @@
 
 import json
 import re
+import time
 from datetime import datetime
 from urllib.parse import urljoin  # Combines a base URL with a relative link to build a full, absolute URL.
 import requests  # Used to download web pages over HTTP.
@@ -20,6 +21,30 @@ BASE_URL = "https://8sidor.se"
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (X11; Ubuntu; Linux x86_64; rv:131.0) Gecko/20100101 Firefox/131.0"
 }
+
+
+def _get_with_retries(
+    url: str,
+    timeout: int = 25,
+    attempts: int = 3,
+    backoff_seconds: float = 2.0,
+) -> requests.Response:
+    """GET a URL with polite retries on transient timeouts, network errors, or 5xx/429."""
+    for attempt in range(1, attempts + 1):
+        try:
+            resp = requests.get(url, headers=HEADERS, timeout=timeout)
+        except (requests.Timeout, requests.ConnectionError):
+            if attempt >= attempts:
+                raise
+            time.sleep(backoff_seconds * attempt)
+            continue
+
+        if resp.status_code in (429, 500, 502, 503, 504) and attempt < attempts:
+            time.sleep(backoff_seconds * attempt)
+            continue
+        resp.raise_for_status()
+        return resp
+    raise RuntimeError(f"Failed to fetch {url}")
 
 
 def fetch_article_links(category: str = "sverige", limit: int = 12) -> list[dict]:
@@ -36,8 +61,7 @@ def fetch_article_links(category: str = "sverige", limit: int = 12) -> list[dict
         # Turn the category name into a URL-friendly "slug", e.g. "Din vardag" -> "din-vardag".
         slug = category.lower().replace(" ", "-").replace("ä", "a").replace("ö", "o").replace("å", "a")
         url = f"{BASE_URL}/kategori/{slug}/"
-    resp = requests.get(url, headers=HEADERS, timeout=12)
-    resp.raise_for_status()  # Raises an error if the page failed to load (e.g. 404 or 500), stopping here instead of continuing with bad data.
+    resp = _get_with_retries(url)
     soup = BeautifulSoup(resp.text, "html.parser")
 
     articles = []
@@ -204,9 +228,7 @@ def parse_article_content(html_text: str, url: str) -> dict:
 
 def fetch_article_html(url: str) -> str:
     """Download the raw HTML of a single 8 Sidor article page."""
-    resp = requests.get(url, headers=HEADERS, timeout=12)
-    resp.raise_for_status()
-    return resp.text
+    return _get_with_retries(url).text
 
 
 def fetch_article_content(url: str) -> dict:
