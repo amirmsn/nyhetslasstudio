@@ -2,9 +2,10 @@ name: 8 Sidor Daily Digest
 
 on:
   schedule:
-    # Runs once daily at 17:23 UTC (18:23 CET / 19:23 CEST).
-    # Uses an off-peak minute (:23) because GitHub Actions drops/delays :00 crons.
+    # Primary run at an off-peak minute; the later run is a fallback if GitHub
+    # drops or delays the primary schedule.
     - cron: "23 17 * * *"
+    - cron: "23 18 * * *"
   workflow_dispatch:
     inputs:
       dry_run:
