@@ -2,10 +2,9 @@ name: 8 Sidor Daily Digest
 
 on:
   schedule:
-    # Primary run at an off-peak minute; the later run is a fallback if GitHub
-    # drops or delays the primary schedule.
-    - cron: "23 17 * * *"
-    - cron: "23 18 * * *"
+    # Cover the Stockholm primary and fallback hours in both standard and
+    # daylight time; the schedule-window step filters out the extra UTC hour.
+    - cron: "23 16-18 * * *"
   workflow_dispatch:
     inputs:
       dry_run:
@@ -25,20 +24,40 @@ jobs:
   send-digest:
     runs-on: ubuntu-latest
     steps:
+      - name: Check Stockholm schedule time
+        id: schedule-window
+        env:
+          SCHEDULE: ${{ github.event.schedule || 'manual' }}
+        run: |
+          local_time="$(TZ=Europe/Stockholm date +'%H:%M %Z')"
+          echo "Trigger: $GITHUB_EVENT_NAME ($SCHEDULE)"
+          echo "Current Stockholm time: $local_time"
+
+          if [[ "$GITHUB_EVENT_NAME" != "schedule" || "$local_time" == 18:* || "$local_time" == 19:* ]]; then
+            echo "should_run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "should_run=false" >> "$GITHUB_OUTPUT"
+            echo "Skipping scheduled invocation outside 18:00–19:59 Stockholm time."
+          fi
+
       - name: Check out repository
+        if: steps.schedule-window.outputs.should_run == 'true'
         uses: actions/checkout@v4
 
       - name: Set up Python
+        if: steps.schedule-window.outputs.should_run == 'true'
         uses: actions/setup-python@v5
         with:
           python-version: "3.13"
 
       - name: Install notifier dependencies
+        if: steps.schedule-window.outputs.should_run == 'true'
         run: |
           python -m pip install --upgrade pip
           pip install "requests>=2.32.0" "beautifulsoup4>=4.12.0"
 
       - name: Restore seen-articles state
+        if: steps.schedule-window.outputs.should_run == 'true'
         uses: actions/cache/restore@v4
         with:
           path: .notifier_state.json
@@ -46,6 +65,7 @@ jobs:
           restore-keys: 8sidor-digest-
 
       - name: Run 8 Sidor Telegram digest
+        if: steps.schedule-window.outputs.should_run == 'true'
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
@@ -54,7 +74,7 @@ jobs:
         run: python notifier.py
 
       - name: Save seen-articles state
-        if: ${{ success() && github.event.inputs.dry_run != 'true' }}
+        if: ${{ steps.schedule-window.outputs.should_run == 'true' && success() && github.event.inputs.dry_run != 'true' }}
         uses: actions/cache/save@v4
         with:
           path: .notifier_state.json
