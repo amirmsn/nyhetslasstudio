@@ -34,18 +34,24 @@ jobs:
           SCHEDULE: ${{ github.event.schedule || 'manual' }}
         run: |
           local_time="$(TZ=Europe/Stockholm date +'%H:%M %Z')"
+          local_hour=$((10#$(TZ=Europe/Stockholm date +'%H')))
           echo "Trigger: $GITHUB_EVENT_NAME ($SCHEDULE)"
           echo "Current Stockholm time: $local_time"
 
+          # GitHub often starts scheduled runs hours late. Accept a late
+          # start any time up to 22:59 Stockholm time instead of skipping
+          # the digest; notifier.py remembers sent articles, so a second
+          # run the same evening only sends genuinely new ones. Runs
+          # before the window are the daylight-saving filter slots.
           if [[ "$GITHUB_EVENT_NAME" != "schedule" ]]; then
             echo "should_run=true" >> "$GITHUB_OUTPUT"
-          elif [[ "$SCHEDULE" == "0 15,16 * * *" && "$local_time" == 17:* ]]; then
+          elif [[ "$SCHEDULE" == "0 15,16 * * *" ]] && (( local_hour >= 17 && local_hour <= 22 )); then
             echo "should_run=true" >> "$GITHUB_OUTPUT"
-          elif [[ "$SCHEDULE" == "23 16-18 * * *" && ( "$local_time" == 18:* || "$local_time" == 19:* ) ]]; then
+          elif [[ "$SCHEDULE" == "23 16-18 * * *" ]] && (( local_hour >= 18 && local_hour <= 22 )); then
             echo "should_run=true" >> "$GITHUB_OUTPUT"
           else
             echo "should_run=false" >> "$GITHUB_OUTPUT"
-            echo "Skipping scheduled invocation outside its Stockholm window (17:00 run, or 18:00-19:59 evening run)."
+            echo "Skipping scheduled invocation outside its Stockholm window (17:00-22:59 for the 17:00 run, 18:00-22:59 for the evening run)."
           fi
 
       - name: Check out repository
