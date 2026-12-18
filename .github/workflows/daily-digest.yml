@@ -4,6 +4,10 @@ on:
   schedule:
     # Cover the Stockholm primary and fallback hours in both standard and
     # daylight time; the schedule-window step filters out the extra UTC hour.
+    # 17:00 Stockholm time year-round: 16:00 UTC in standard time and
+    # 15:00 UTC in daylight time. The schedule-window step filters out
+    # whichever UTC hour does not land at 17:xx in Stockholm.
+    - cron: "0 15,16 * * *"
     - cron: "23 16-18 * * *"
   workflow_dispatch:
     inputs:
@@ -33,11 +37,15 @@ jobs:
           echo "Trigger: $GITHUB_EVENT_NAME ($SCHEDULE)"
           echo "Current Stockholm time: $local_time"
 
-          if [[ "$GITHUB_EVENT_NAME" != "schedule" || "$local_time" == 18:* || "$local_time" == 19:* ]]; then
+          if [[ "$GITHUB_EVENT_NAME" != "schedule" ]]; then
+            echo "should_run=true" >> "$GITHUB_OUTPUT"
+          elif [[ "$SCHEDULE" == "0 15,16 * * *" && "$local_time" == 17:* ]]; then
+            echo "should_run=true" >> "$GITHUB_OUTPUT"
+          elif [[ "$SCHEDULE" == "23 16-18 * * *" && ( "$local_time" == 18:* || "$local_time" == 19:* ) ]]; then
             echo "should_run=true" >> "$GITHUB_OUTPUT"
           else
             echo "should_run=false" >> "$GITHUB_OUTPUT"
-            echo "Skipping scheduled invocation outside 18:00–19:59 Stockholm time."
+            echo "Skipping scheduled invocation outside its Stockholm window (17:00 run, or 18:00-19:59 evening run)."
           fi
 
       - name: Check out repository
